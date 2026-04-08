@@ -1,0 +1,104 @@
+---
+title: "Data structures overview"
+description: "An introduction to Fluid Framework's Distributed Data Structures (DDSes) and guidance on choosing the right one for your application."
+---
+
+Fluid Framework's **Distributed Data Structures (DDSes)** are the core building blocks of collaborative applications. Unlike regular JavaScript objects, DDSes automatically merge concurrent edits from multiple clients without any manual conflict resolution code on your part. When two users modify the same DDS simultaneously, the Fluid runtime sequences the operations and ensures all clients converge to the same state.
+
+<Note>
+You never write merge logic. The DDS handles it. Your application simply reads and writes data as though it were a local object.
+</Note>
+
+## How DDSes differ from plain JavaScript objects
+
+| Feature | Plain JS object | DDS |
+|---|---|---|
+| Shared across clients | No | Yes |
+| Automatic conflict resolution | No | Yes |
+| Change events | Manual | Built-in |
+| Serialization | Manual | Automatic |
+| Persistence | None | Via Fluid container |
+
+A DDS is accessed through the container's `initialObjects` map, which is defined in the `ContainerSchema` you provide when connecting to the Fluid service. Any change you make to a DDS is immediately broadcast to all other connected clients.
+
+```typescript
+import { AzureClient } from "@fluidframework/azure-client";
+import { SharedTree, ContainerSchema } from "fluid-framework";
+import { SharedMap } from "fluid-framework/legacy";
+
+const schema: ContainerSchema = {
+  initialObjects: {
+    appTree: SharedTree,
+    settings: SharedMap,
+  },
+};
+
+const { container } = await client.getContainer(containerId, schema, "2");
+const { appTree, settings } = container.initialObjects;
+```
+
+## The DDS family
+
+Fluid Framework provides several DDSes, each with different characteristics and use cases.
+
+| DDS | Package | Use case | Status |
+|---|---|---|---|
+| `SharedTree` | `fluid-framework` | Structured hierarchical data, documents, forms | **Recommended** |
+| `SharedMap` | `fluid-framework/legacy` | Simple key-value pairs | Legacy (v2+) |
+| `SharedDirectory` | `fluid-framework/legacy` | Namespaced key-value with subdirectories | Legacy (v2+) |
+| `SharedString` | `fluid-framework/legacy` | Collaborative rich text editing | Legacy (v2+) |
+| `SharedCounter` | `@fluidframework/counter` | Atomic integer counters | Stable |
+
+### When to use each DDS
+
+**SharedTree** is the recommended DDS for new applications. It supports strongly typed, hierarchical, JSON-like data with a full schema system, atomic transactions, and high-quality merge semantics including move operations. Use it for documents, forms, task lists, whiteboards, or any structured data with multiple fields.
+
+**SharedMap** is a flat key-value store similar to a JavaScript `Map`. It is suitable for simple cases where you need to share a small set of named values. However, it is marked legacy since Fluid Framework v2 — for new applications, prefer SharedTree even for simple scenarios.
+
+**SharedDirectory** extends SharedMap with a tree of subdirectories, allowing you to organize key-value pairs under named paths. Like SharedMap, it is legacy since v2.
+
+**SharedString** is a specialized DDS for collaborative text editing. It supports concurrent insert, remove, and annotate operations on character sequences, along with markers and interval collections for rich text scenarios. It carries significant complexity; for simple text fields, a `sf.string` leaf node in SharedTree is usually sufficient.
+
+**SharedCounter** is an atomic integer counter that operates on deltas rather than absolute values. This avoids the "last write wins" problem that would occur if you stored a counter in a SharedMap. Use it for likes, votes, sequence numbers, or any integer that multiple clients increment or decrement concurrently.
+
+<Warning>
+**SharedMap** and **SharedDirectory** are marked `@legacy` as of Fluid Framework v2. They continue to work and are supported, but new applications should use **SharedTree** instead. SharedTree provides a superset of their functionality with better merge semantics and type safety.
+</Warning>
+
+## Accessing DDSes
+
+All DDSes are accessed via `container.initialObjects`. You declare them in the `ContainerSchema` when you set up your client:
+
+```typescript
+import { SharedTree, ContainerSchema } from "fluid-framework";
+import { SharedCounter } from "@fluidframework/counter";
+
+const schema: ContainerSchema = {
+  initialObjects: {
+    appTree: SharedTree,       // recommended for structured data
+    counter: SharedCounter,    // for atomic incrementing
+  },
+};
+
+const { container } = await client.getContainer(containerId, schema, "2");
+
+// Access directly — no setup needed
+const { appTree, counter } = container.initialObjects;
+```
+
+## Explore each DDS
+
+<CardGroup cols={2}>
+  <Card title="SharedTree" icon="tree" href="/data-structures/shared-tree">
+    The recommended DDS for new applications. Supports strongly typed hierarchical data with schema, transactions, and rich merge semantics.
+  </Card>
+  <Card title="SharedMap and SharedDirectory" icon="table" href="/data-structures/map-directory">
+    Key-value DDSes and the SharedCounter for simple shared state. Marked legacy in v2 — use SharedTree for new code.
+  </Card>
+  <Card title="SharedString and sequences" icon="text" href="/data-structures/sequences">
+    Collaborative text editing with concurrent insert, remove, annotate, and marker operations for rich text scenarios.
+  </Card>
+  <Card title="API reference" icon="code" href="/api/fluid-framework">
+    Full API documentation for all exported types and functions in the fluid-framework package.
+  </Card>
+</CardGroup>

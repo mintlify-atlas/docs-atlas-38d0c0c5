@@ -1,0 +1,178 @@
+---
+title: "Local development"
+description: "How to run Fluid Framework applications locally using Tinylicious, the lightweight in-memory ordering and storage service for development."
+---
+
+During development you do not need an Azure subscription or any cloud infrastructure. Fluid Framework ships with **Tinylicious**, a minimal in-memory ordering and storage service designed specifically for local development.
+
+<Note>
+Tinylicious is for local development only. It stores all data in memory and clears everything when the process exits. Do not use it in staging or production environments.
+</Note>
+
+## What is Tinylicious?
+
+Tinylicious is a lightweight implementation of the Fluid ordering and storage APIs that runs on your local machine. It provides:
+
+- Op ordering (sequence number assignment)
+- In-memory document storage
+- WebSocket connections for real-time collaboration between browser tabs
+
+It intentionally has no authentication, no persistence across restarts, and no multi-tenant support. This makes it trivial to start and requires zero configuration.
+
+## Starting Tinylicious
+
+<Steps>
+  <Step title="Run Tinylicious with npx">
+    You do not need to install Tinylicious globally. Run it directly with `npx`:
+
+    ```bash
+    npx tinylicious
+    ```
+
+    Tinylicious starts on port **7070** by default. You should see output similar to:
+
+    ```
+    Listening on port 7070
+    ```
+  </Step>
+  <Step title="Install the client package">
+    ```bash
+    npm install @fluidframework/tinylicious-client fluid-framework
+    ```
+  </Step>
+  <Step title="Connect your application">
+    Use `TinyliciousClient` with no special configuration. The client automatically connects to `localhost:7070`.
+
+    ```typescript
+    import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+    import { SchemaFactory, SharedTree, TreeViewConfiguration } from "fluid-framework";
+
+    const client = new TinyliciousClient();
+
+    const sf = new SchemaFactory("com.example.app");
+
+    class Note extends sf.object("Note", {
+      text: sf.string,
+    }) {}
+
+    const containerSchema = {
+      initialObjects: { tree: SharedTree },
+    };
+
+    // Create a new document
+    const { container } = await client.createContainer(containerSchema, "2");
+    const id = await container.attach();
+
+    // Open an existing document
+    const { container } = await client.getContainer(id, containerSchema, "2");
+
+    // Initialize a SharedTree view
+    const tree = container.initialObjects.tree;
+    const view = tree.viewWith(new TreeViewConfiguration({ schema: Note }));
+    ```
+  </Step>
+  <Step title="Test collaboration">
+    Open your application in two browser tabs pointing at the same document ID. Changes made in one tab appear in the other in real time, demonstrating the same collaborative behavior you get in production.
+  </Step>
+</Steps>
+
+<Warning>
+Tinylicious stores all data in memory. When you stop the Tinylicious process, all documents are lost. Restarting Tinylicious gives you a clean slate. You cannot reuse document IDs across Tinylicious restarts.
+</Warning>
+
+## Connecting on a custom port
+
+If port 7070 is in use, start Tinylicious on a different port and configure the client to match:
+
+```bash
+npx tinylicious --port 7071
+```
+
+```typescript
+import { TinyliciousClient, TinyliciousConnectionConfig } from "@fluidframework/tinylicious-client";
+
+const connection: TinyliciousConnectionConfig = { port: 7071 };
+const client = new TinyliciousClient({ connection });
+```
+
+## Running examples from the repository
+
+The Fluid Framework repository contains several example applications you can run locally.
+
+### Clone and build
+
+```bash
+git clone https://github.com/microsoft/FluidFramework.git
+cd FluidFramework
+
+# Enable corepack for pnpm version management
+corepack enable
+
+# Install all dependencies (this takes several minutes)
+pnpm install
+
+# Build the full repo
+npm run build
+```
+
+### Run a specific example
+
+After building, navigate to an example directory and start it:
+
+```bash
+cd examples/apps/diceroller
+npm run start
+```
+
+Then open `http://localhost:8080` in your browser. Open a second tab to the same URL to see two-client collaboration.
+
+Most examples use Tinylicious. Some have a separate `start:tinylicious` script that starts both the app and Tinylicious together:
+
+```bash
+npm run start:tinylicious
+```
+
+### Run Tinylicious from the repo
+
+If you want to run Tinylicious from the repository source (for example, to test changes to Tinylicious itself):
+
+```bash
+cd server/routerlicious/packages/tinylicious
+pnpm run build
+pnpm run start
+```
+
+## In-memory service for unit tests
+
+For automated tests that don't need a running process, the `@fluidframework/local-driver` package provides a fully in-memory Fluid service implementation. Tests using this driver run without any network I/O and are suitable for CI environments.
+
+```typescript
+import { LocalDocumentServiceFactory, LocalResolver } from "@fluidframework/local-driver";
+import { LocalDeltaConnectionServer } from "@fluidframework/server-local-server";
+
+const deltaConnectionServer = LocalDeltaConnectionServer.create();
+// Use deltaConnectionServer with a LocalResolver and LocalDocumentServiceFactory
+// to create containers entirely in-memory during tests
+```
+
+Refer to the test utilities in `@fluidframework/test-utils` for higher-level helpers used in the Fluid Framework's own test suite.
+
+## Summary
+
+| Scenario | Tool |
+|---|---|
+| Local development in the browser | `npx tinylicious` + `TinyliciousClient` |
+| Local dev with Azure API compatibility | `@fluidframework/azure-local-service` + `AzureClient` (local mode) |
+| Automated unit tests | `@fluidframework/local-driver` + in-memory server |
+| Production | [Azure Fluid Relay](/advanced/connecting-services) |
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Connecting to services" icon="cloud" href="/advanced/connecting-services">
+    Set up Azure Fluid Relay for production deployments.
+  </Card>
+  <Card title="TinyliciousClient API reference" icon="book" href="/api/tinylicious-client">
+    Full API reference for TinyliciousClient.
+  </Card>
+</CardGroup>

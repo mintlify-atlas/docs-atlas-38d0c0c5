@@ -1,0 +1,101 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Fluid Framework",
+  "projectDescription": "A TypeScript/JavaScript library for building distributed, real-time collaborative web applications using conflict-free distributed data structures (DDSes).",
+  "theme": "palm",
+  "primaryColor": "#4494f1",
+  "lightColor": "#8480f7",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "concepts"
+            ]
+          },
+          {
+            "group": "Building with Fluid",
+            "pages": [
+              "guides/containers",
+              "guides/data-objects",
+              "guides/service-clients",
+              "guides/presence"
+            ]
+          },
+          {
+            "group": "Data Structures",
+            "pages": [
+              "data-structures/overview",
+              "data-structures/shared-tree",
+              "data-structures/map-directory",
+              "data-structures/sequences"
+            ]
+          },
+          {
+            "group": "Advanced Topics",
+            "pages": [
+              "advanced/schema-evolution",
+              "advanced/api-support-levels",
+              "advanced/connecting-services",
+              "advanced/local-development"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core Packages",
+            "pages": [
+              "api/fluid-framework",
+              "api/shared-tree",
+              "api/presence"
+            ]
+          },
+          {
+            "group": "Service Clients",
+            "pages": [
+              "api/azure-client",
+              "api/tinylicious-client"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "SharedTree: Strongly-typed collaborative tree data structure with schema enforcement",
+    "Distributed Data Structures (DDSes): SharedMap, SharedDirectory, SharedString, SharedCounter",
+    "Presence API: Lightweight real-time session state sharing without persistence",
+    "Azure Fluid Relay service client for production deployments",
+    "Tinylicious local development server for rapid prototyping",
+    "Conflict-free merge resolution via operational transformation and CRDT techniques",
+    "Schema evolution support for long-lived collaborative documents",
+    "API stability tiers: public, beta, alpha, and legacy exports"
+  ],
+  "publicApiSurface": [
+    "IFluidContainer",
+    "SharedTree",
+    "SchemaFactory",
+    "TreeView",
+    "SharedMap",
+    "SharedDirectory",
+    "SharedString",
+    "SharedCounter",
+    "IPresence / getPresence()",
+    "StateFactory.latest / StateFactory.latestMap",
+    "AzureClient",
+    "TinyliciousClient",
+    "ContainerSchema",
+    "DataObject / PureDataObject",
+    "DataObjectFactory",
+    "ContainerRuntimeFactoryWithDefaultDataStore"
+  ]
+}

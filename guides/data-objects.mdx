@@ -1,0 +1,251 @@
+---
+title: "Data Objects"
+description: "Build reusable, encapsulated collaborative components using the DataObject and PureDataObject base classes from @fluidframework/aqueduct."
+---
+
+A **Data Object** is a reusable, loadable unit that packages one or more Distributed Data Structures (DDSes) together with business logic. Where a raw DDS (like `SharedMap`) holds plain data, a Data Object owns its DDSes privately, exposes a clean API, and manages its own initialization lifecycle.
+
+Data Objects are defined using the `@fluidframework/aqueduct` package, which provides two base classes — `DataObject` and `PureDataObject` — plus the `DataObjectFactory` that wires everything into a container.
+
+```bash
+npm i @fluidframework/aqueduct
+```
+
+## `DataObject` vs `PureDataObject`
+
+<CardGroup cols={2}>
+  <Card title="DataObject" icon="folder-tree">
+    Extends `PureDataObject`. Automatically creates a `root` SharedDirectory that you can use to store handles to other DDSes. **Most developers should start here.**
+  </Card>
+  <Card title="PureDataObject" icon="code">
+    Bare-bones base class. No built-in root directory — you manage all DDS creation yourself. Use this only when building another base class or when you have no need for distributed data structures at all.
+  </Card>
+</CardGroup>
+
+## Lifecycle Hooks
+
+Both `DataObject` and `PureDataObject` expose three async lifecycle hooks that you override to initialize your object:
+
+| Hook | When it is called |
+|---|---|
+| `initializingFirstTime(props?)` | Once, only the first time the object is created. The first client to create the object calls this. Use it to set up your DDSes and seed default state. |
+| `initializingFromExisting()` | Every subsequent time the object is loaded (i.e., from an existing state). Use it to retrieve DDS references stored during `initializingFirstTime`. |
+| `hasInitialized()` | Called after either of the above completes. Use it for setup that must run every time the object loads, regardless of whether it is new or existing (e.g. wiring up event listeners). |
+
+<Note>
+  `initializingFirstTime` runs **only on the first client** that creates the object. Every other client — including the creator on subsequent loads — runs `initializingFromExisting` instead.
+</Note>
+
+## The Clicker Example
+
+The canonical example from the aqueduct documentation is a **Clicker** — a Data Object that wraps a `SharedCounter` and renders a button. Every click increments the counter across all connected clients.
+
+### Defining the DataObject
+
+```typescript
+import { DataObject } from "@fluidframework/aqueduct";
+import type { IFluidHandle } from "fluid-framework";
+import { SharedCounter } from "@fluidframework/counter";
+
+export class Clicker extends DataObject {
+  public static readonly Name = "clicker";
+
+  // Private reference to our counter DDS
+  private _counter: SharedCounter | undefined;
+
+  // Called once, only when the object is brand new
+  protected async initializingFirstTime(): Promise<void> {
+    // Create the SharedCounter and store its handle in the root SharedDirectory
+    const counter = SharedCounter.create(this.runtime);
+    this.root.set("clicks", counter.handle);
+  }
+
+  // Called every time the object loads from an existing state
+  protected async hasInitialized(): Promise<void> {
+    // Retrieve and resolve the handle stored during initializingFirstTime
+    const counterHandle = this.root.get<IFluidHandle<SharedCounter>>("clicks");
+    this._counter = await counterHandle!.get();
+  }
+
+  // Public API — safe to call after hasInitialized
+  public increment(): void {
+    this.counter.increment(1);
+  }
+
+  public get value(): number {
+    return this.counter.value;
+  }
+
+  private get counter(): SharedCounter {
+    if (this._counter === undefined) {
+      throw new Error("SharedCounter not initialized");
+    }
+    return this._counter;
+  }
+}
+```
+
+### How the root SharedDirectory works
+
+`DataObject` automatically creates a `SharedDirectory` named `"root"` and makes it available as `this.root`. This directory is the canonical place to store handles to any DDSes your object creates.
+
+- In `initializingFirstTime`: **create** DDSes, then **store their handles** in `this.root`.
+- In `initializingFromExisting` or `hasInitialized`: **retrieve** the handles from `this.root`, then **resolve** them (`.get()`) to get the live DDS instances.
+
+## Defining a DataObjectFactory
+
+The `DataObjectFactory` tells the Fluid runtime how to instantiate your Data Object. It also declares which DDS factories the object depends on, so the runtime can register them correctly.
+
+```typescript
+import { DataObjectFactory } from "@fluidframework/aqueduct";
+import { SharedCounter } from "@fluidframework/counter";
+import { Clicker } from "./clicker.js";
+
+export const ClickerFactory = new DataObjectFactory({
+  type: Clicker.Name,        // Unique string type identifier
+  ctor: Clicker,             // The class constructor
+  sharedObjects: [           // Factories for every DDS the object uses
+    SharedCounter.getFactory(),
+  ],
+});
+```
+
+<Note>
+  `DataObjectFactory` automatically includes factories for `SharedDirectory` and `SharedMap` — you only need to add factories for DDSes beyond those two.
+</Note>
+
+### Creating an instance from the factory
+
+```typescript
+// Inside another DataObject or container setup code
+const myClicker = ClickerFactory.createInstance(this.context) as Clicker;
+```
+
+## Wiring into a Container with `ContainerRuntimeFactoryWithDefaultDataStore`
+
+To expose your Data Object in a container, use `ContainerRuntimeFactoryWithDefaultDataStore`. This sets up the container runtime with a registry of all known data object types and nominates one as the default (the one that is loaded when the container's entry point is resolved).
+
+```typescript
+import { ContainerRuntimeFactoryWithDefaultDataStore } from "@fluidframework/aqueduct";
+import { ClickerFactory } from "./clickerFactory.js";
+
+export const fluidExport = new ContainerRuntimeFactoryWithDefaultDataStore(
+  ClickerFactory,                  // The default DataObjectFactory
+  ClickerFactory.registryEntry,    // Registry entry for the Fluid object registry
+  [],                              // Optional provider entries
+  [],                              // Optional request handler routes
+);
+```
+
+The default data object is created automatically the first time the container is created.
+
+## Using Providers
+
+`PureDataObject` supports typed dependency injection through **providers**. Providers are FluidObject-keyed objects supplied by the container or the hosting application.
+
+### Declaring a provider
+
+```typescript
+interface IFluidUserInfo {
+  readonly userCount: number;
+}
+
+// 1. Declare the provider type in the generic parameter
+export class MyDataObject extends DataObject<{ OptionalProviders: IFluidUserInfo }> {
+  protected async initializingFirstTime(): Promise<void> {
+    // 2. Access the provider via this.providers
+    const userInfo = await this.providers.IFluidUserInfo;
+    if (userInfo) {
+      console.log(`Current user count: ${userInfo.userCount}`);
+    }
+  }
+}
+
+// 3. Register the provider symbol on the factory
+export const MyFactory = new DataObjectFactory({
+  type: "my-data-object",
+  ctor: MyDataObject,
+  optionalProviders: { IFluidUserInfo },
+});
+```
+
+## `PureDataObject` — When to use it
+
+Use `PureDataObject` directly only if you are:
+
+- Building a new base class that other Data Objects will extend, or
+- Creating a Data Object that uses no DDSes at all (handled instead via Container Services)
+
+In all other cases, `DataObject` is the right starting point.
+
+## Full Clicker Example (with render)
+
+The following is the complete pattern from the aqueduct README showing a Clicker that renders to the DOM:
+
+```typescript
+import { DataObject } from "@fluidframework/aqueduct";
+import type { IFluidHTMLView } from "@fluidframework/view-interfaces";
+import type { IFluidHandle } from "fluid-framework";
+import { SharedCounter } from "@fluidframework/counter";
+
+export class Clicker extends DataObject implements IFluidHTMLView {
+  public static readonly Name = "clicker";
+
+  public get IFluidHTMLView() { return this; }
+
+  private _counter: SharedCounter | undefined;
+
+  protected async initializingFirstTime(): Promise<void> {
+    const counter = SharedCounter.create(this.runtime);
+    this.root.set("clicks", counter.handle);
+  }
+
+  protected async hasInitialized(): Promise<void> {
+    const counterHandle = this.root.get<IFluidHandle<SharedCounter>>("clicks");
+    this._counter = await counterHandle!.get();
+  }
+
+  public render(div: HTMLElement): HTMLElement {
+    const button = document.createElement("button");
+    const label = document.createElement("span");
+
+    const update = (): void => { label.textContent = String(this.counter.value); };
+    update();
+
+    button.addEventListener("click", () => this.counter.increment(1));
+    this.counter.on("incremented", update);
+
+    div.append(label, button);
+    return div;
+  }
+
+  private get counter(): SharedCounter {
+    if (this._counter === undefined) throw new Error("SharedCounter not initialized");
+    return this._counter;
+  }
+}
+```
+
+```typescript
+// Factory
+import { DataObjectFactory } from "@fluidframework/aqueduct";
+import { SharedCounter } from "@fluidframework/counter";
+import { Clicker } from "./clicker.js";
+
+export const ClickerFactory = new DataObjectFactory({
+  type: Clicker.Name,
+  ctor: Clicker,
+  sharedObjects: [SharedCounter.getFactory()],
+});
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Containers" icon="box" href="/guides/containers">
+    Learn how containers host and expose Data Objects
+  </Card>
+  <Card title="Service Clients" icon="server" href="/guides/service-clients">
+    Connect your Data Objects to a live Fluid service
+  </Card>
+</CardGroup>

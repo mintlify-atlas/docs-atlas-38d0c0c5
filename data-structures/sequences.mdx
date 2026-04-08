@@ -1,0 +1,289 @@
+---
+title: "SharedString and sequences"
+description: "SharedString is a specialized DDS for collaborative text editing, supporting concurrent insert, remove, and annotate operations, markers, interval collections, and rich text editor integration."
+---
+
+<Note>
+`SharedString` is designed for advanced collaborative text editing scenarios — rich text editors, annotation systems, and collaborative documents. For simple text fields (a title, a label, a short description), a `sf.string` leaf node in **SharedTree** is simpler and requires no extra package. Reach for SharedString when you need concurrent character-level edits, text markers, or interval collections.
+</Note>
+
+## SharedString
+
+`SharedString` is a distributed sequence DDS specialized for text. It supports concurrent insert, remove, and annotate operations from multiple clients with automatic, eventually-consistent merge resolution. It also supports **markers** (embedded metadata objects at positions in the text) and **interval collections** (ranged annotations, useful for comments or highlights).
+
+`SharedString` is exported from `fluid-framework` and `@fluidframework/sequence`.
+
+### Installation
+
+```bash
+npm install fluid-framework
+# or, for the standalone package:
+npm install @fluidframework/sequence
+```
+
+### Declaring SharedString
+
+```typescript
+import { ContainerSchema } from "fluid-framework";
+import { SharedString } from "fluid-framework/legacy";
+
+const schema: ContainerSchema = {
+  initialObjects: {
+    content: SharedString,
+  },
+};
+
+const { container } = await client.getContainer(containerId, schema);
+const content = container.initialObjects.content;
+```
+
+## Text operations
+
+Positions in a `SharedString` are integer offsets starting at `0`. The length of the string is `sharedString.getLength()`.
+
+### Inserting text
+
+```typescript
+// Insert at position 0 (beginning)
+content.insertText(0, "Hello");
+// content: "Hello"  positions: 01234
+
+// Insert at the end
+content.insertText(content.getLength(), ", world");
+// content: "Hello, world"
+
+// Insert in the middle
+content.insertText(5, "!");
+// content: "Hello!, world"
+```
+
+### Removing text
+
+The remove operation takes an inclusive start and exclusive end:
+
+```typescript
+// Remove characters 0–4 (removes "Hello")
+content.removeRange(0, 5);
+
+// Remove all text
+content.removeRange(0, content.getLength());
+```
+
+### Replacing text
+
+```typescript
+// Replace characters 0–4 with new text
+content.replaceText(0, 5, "Hi");
+```
+
+### Reading the full text
+
+```typescript
+const text = content.getText();
+console.log(text); // "Hi, world"
+```
+
+### Annotating ranges
+
+Annotate adds or removes map-like properties on characters. Useful for bold, italic, font size, or any metadata. Concurrent annotations on the same key use **last write wins**.
+
+```typescript
+// Mark characters 0–1 as bold
+content.annotateRange(0, 2, { bold: true });
+
+// Remove the bold property (set to null)
+content.annotateRange(0, 2, { bold: null });
+
+// Read properties at a position
+const props = content.getPropertiesAtPosition(0);
+console.log(props); // { bold: true }
+```
+
+## Events
+
+### sequenceDelta
+
+The `sequenceDelta` event fires after every insert, remove, or annotate operation. Use it to synchronize your view model or editor with the shared state.
+
+```typescript
+import { MergeTreeDeltaType } from "fluid-framework";
+
+content.on("sequenceDelta", ({ deltaOperation, ranges, isLocal }) => {
+  if (deltaOperation === MergeTreeDeltaType.INSERT) {
+    for (const range of ranges) {
+      const insertedText = content.getText(range.position, range.position + range.segment.cachedLength);
+      syncInsert(range.position, insertedText);
+    }
+  }
+
+  if (deltaOperation === MergeTreeDeltaType.REMOVE) {
+    for (const range of ranges) {
+      syncRemove(range.position, range.segment.cachedLength);
+    }
+  }
+
+  if (deltaOperation === MergeTreeDeltaType.ANNOTATE) {
+    for (const range of ranges) {
+      syncAnnotate(range.position, range.segment.cachedLength, range.segment.properties);
+    }
+  }
+});
+```
+
+The `isLocal` flag is `true` when this client submitted the operation. This is useful for undo/redo implementations that only track local operations.
+
+## Collaborative textarea example
+
+Below is a minimal example wiring `SharedString` to a `<textarea>` element:
+
+```typescript
+const sharedString = container.initialObjects.content;
+const textarea = document.getElementById("editor") as HTMLTextAreaElement;
+
+// Initialize textarea with current content
+textarea.value = sharedString.getText();
+
+// Apply remote changes to the textarea
+sharedString.on("sequenceDelta", ({ isLocal }) => {
+  if (!isLocal) {
+    // Rehydrate from the shared string (simple approach)
+    textarea.value = sharedString.getText();
+  }
+});
+
+// Push local changes to the shared string
+textarea.addEventListener("input", () => {
+  const newText = textarea.value;
+  const oldText = sharedString.getText();
+
+  // Simple diff: find first difference and replace
+  let i = 0;
+  while (i < newText.length && i < oldText.length && newText[i] === oldText[i]) {
+    i++;
+  }
+
+  // Remove old suffix starting at i
+  if (i < oldText.length) {
+    sharedString.removeRange(i, oldText.length);
+  }
+
+  // Insert new suffix starting at i
+  if (i < newText.length) {
+    sharedString.insertText(i, newText.slice(i));
+  }
+});
+```
+
+<Note>
+A production implementation should use the cursor's `selectionStart` / `selectionEnd` to compute the exact diff and restore cursor position after remote edits. See the [collaborativeTextArea](https://github.com/microsoft/FluidFramework/blob/main/examples/utils/example-utils/src/reactInputs/CollaborativeTextArea.tsx) example in the FluidFramework repo.
+</Note>
+
+## Markers
+
+Markers are non-text segments embedded at positions within the string. They have a length of 1 and are never split or merged. Use them to represent embedded objects, paragraph breaks, images, or other non-text content at a position.
+
+```typescript
+import { ReferenceType, reservedMarkerIdKey } from "@fluidframework/merge-tree";
+
+// Insert a paragraph-break marker at position 5
+content.insertMarker(
+  5,
+  ReferenceType.Simple,
+  { [reservedMarkerIdKey]: "paragraph-1", type: "paragraph" }
+);
+
+// Find a marker by ID
+const { segment } = content.getContainingSegment(5);
+console.log(segment?.properties?.type); // "paragraph"
+```
+
+## Local references
+
+Local references track positions in the string as it changes. They are client-local — other clients do not see them. Use them to track cursor positions, selection anchors, or undo stack positions robustly across concurrent edits.
+
+```typescript
+import { ReferenceType } from "@fluidframework/merge-tree";
+
+// Create a reference at position 5
+const { segment, offset } = content.getContainingSegment(5);
+const cursorRef = content.createLocalReferencePosition(
+  segment,
+  offset,
+  ReferenceType.SlideOnRemove,
+  { cursorColor: "blue" }
+);
+
+// Later — retrieve the current position of the reference
+// (it slides automatically as remote edits are applied)
+const currentPos = content.localReferencePositionToPosition(cursorRef);
+```
+
+`ReferenceType.SlideOnRemove` instructs the sequence to slide the reference to the nearest surviving character if the segment it points to is removed.
+
+## Interval collections
+
+Interval collections are ranged annotations that are shared across clients (unlike local references). They are eventually consistent and suitable for features like comment threads, highlights, or collaborative cursor selections.
+
+```typescript
+import { IntervalType } from "fluid-framework";
+
+// Get or create a named collection
+const comments = content.getIntervalCollection("comments");
+
+// Add an interval covering positions 3–8
+const comment = comments.add(
+  3,  // start (inclusive)
+  8,  // end (exclusive)
+  IntervalType.SlideOnRemove,
+  { authorId: "user-123", text: "Great point!" }
+);
+
+// Iterate all intervals
+for (const interval of comments) {
+  const start = content.localReferencePositionToPosition(interval.start);
+  const end   = content.localReferencePositionToPosition(interval.end);
+  console.log(`Comment covers: ${start}–${end}`);
+}
+
+// Modify an interval's range
+comments.change(comment.getIntervalId(), 0, 5);
+
+// Update properties
+comments.changeProperties(comment.getIntervalId(), { resolved: true });
+
+// Remove an interval
+comments.removeIntervalById(comment.getIntervalId());
+```
+
+## Other sequence DDSes (legacy)
+
+The `@fluidframework/sequence` package historically contained `SharedNumberSequence` and `SharedObjectSequence` for storing sequences of numbers and objects respectively. These are **deprecated** and have been moved to an experimental folder. They have unintuitive merge behaviors and lack move semantics.
+
+Do not use them in new code. If you need an ordered list, use a `SharedTree` array node instead.
+
+| DDS | Status | Replacement |
+|---|---|---|
+| `SharedNumberSequence` | Deprecated | `sf.array(...)` in SharedTree |
+| `SharedObjectSequence` | Deprecated | `sf.array(...)` in SharedTree |
+| `SharedString` | Stable | — (no equivalent for char-level collaborative text) |
+
+## Integration with rich text editors
+
+`SharedString` has been integrated with several open-source rich text editors in the FluidFramework examples directory:
+
+- **ProseMirror** — [examples/data-objects/prosemirror](https://github.com/microsoft/FluidFramework/tree/main/examples/data-objects/prosemirror)
+- **Webflow** (custom) — [examples/data-objects/webflow](https://github.com/microsoft/FluidFramework/tree/main/examples/data-objects/webflow)
+- **SimpleMDE** — [examples/data-objects/smde](https://github.com/microsoft/FluidFramework/tree/main/examples/data-objects/smde)
+
+These examples demonstrate how to bridge the `sequenceDelta` event stream with editor-specific change APIs.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="SharedTree" icon="tree" href="/data-structures/shared-tree">
+    For structured data and simple text fields, SharedTree is simpler and recommended for new applications.
+  </Card>
+  <Card title="Data structures overview" icon="grid-2" href="/data-structures/overview">
+    Compare all available DDSes to choose the right one for your scenario.
+  </Card>
+</CardGroup>

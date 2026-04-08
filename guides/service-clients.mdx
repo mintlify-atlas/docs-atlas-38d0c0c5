@@ -1,0 +1,298 @@
+---
+title: "Service Clients"
+description: "Connect Fluid containers to a backing Fluid service using TinyliciousClient for local development or AzureClient for production with Azure Fluid Relay."
+---
+
+Every Fluid container needs a **service client** to connect to a Fluid ordering and storage service. The service client is responsible for:
+
+- Creating new containers (detached → attached)
+- Loading existing containers by ID
+- Providing the authenticated connection configuration required by the service
+
+Fluid Framework ships two first-party service clients. Choose the one that matches your environment.
+
+<CardGroup cols={2}>
+  <Card title="TinyliciousClient" icon="laptop-code">
+    Local development only. Runs against a minimal in-process server. No auth, no config. Get started in seconds.
+  </Card>
+  <Card title="AzureClient" icon="cloud">
+    Production-ready. Connects to Azure Fluid Relay. Full auth support via token providers. Scales to real users.
+  </Card>
+</CardGroup>
+
+## Choosing the Right Client
+
+| | TinyliciousClient | AzureClient (remote) | AzureClient (local) |
+|---|---|---|---|
+| **Use case** | Local development | Production | Local dev with Azure parity |
+| **Auth required** | No | Yes (token provider) | No (InsecureTokenProvider) |
+| **Persistent data** | No (in-memory) | Yes | No (in-memory) |
+| **Package** | `@fluidframework/tinylicious-client` | `@fluidframework/azure-client` | `@fluidframework/azure-client` |
+| **Requires running service** | Yes (`npx tinylicious`) | No (Azure-hosted) | Yes (`npx @fluidframework/azure-local-service@latest`) |
+
+<Tip>
+  Start with `TinyliciousClient` during development. Switch to `AzureClient` when you are ready to deploy. The container schema and all container code remains identical — only the client instantiation changes.
+</Tip>
+
+## TinyliciousClient — Local Development
+
+`TinyliciousClient` connects to **Tinylicious**, a minimal local Fluid server. It requires no authentication and is designed purely for development.
+
+### Installation
+
+```bash
+npm i @fluidframework/tinylicious-client
+```
+
+### Start the local server
+
+```bash
+npx tinylicious
+```
+
+By default Tinylicious listens on port `7070`.
+
+### Usage
+
+<Tabs>
+  <Tab title="Default (port 7070)">
+    ```typescript
+    import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+    import { ContainerSchema } from "fluid-framework";
+import { SharedMap } from "fluid-framework/legacy";
+
+    const client = new TinyliciousClient();
+
+    const schema = {
+      initialObjects: { map: SharedMap },
+    } satisfies ContainerSchema;
+
+    // Create a new container
+    const { container } = await client.createContainer(schema, "2");
+    const id = await container.attach();
+
+    // Load an existing container
+    const { container: existing } = await client.getContainer(id, schema, "2");
+    ```
+  </Tab>
+  <Tab title="Custom port">
+    ```typescript
+    import {
+      TinyliciousClient,
+      TinyliciousConnectionConfig,
+    } from "@fluidframework/tinylicious-client";
+
+    const clientProps = {
+      connection: { port: 7070 } satisfies TinyliciousConnectionConfig,
+    };
+
+    const client = new TinyliciousClient(clientProps);
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  Tinylicious stores all data in memory. Restarting the Tinylicious process deletes all containers. It is not suitable for production or any scenario where data persistence matters.
+</Warning>
+
+## AzureClient — Production and Local Azure Parity
+
+`AzureClient` connects to **Azure Fluid Relay**, Microsoft's managed Fluid service. It supports both a `"remote"` mode (the real service) and a `"local"` mode (against `@fluidframework/azure-local-service`, which behaves like Azure Fluid Relay but runs locally).
+
+### Installation
+
+```bash
+npm i @fluidframework/azure-client
+```
+
+### Connecting to Azure Fluid Relay (remote)
+
+<Tabs>
+  <Tab title="AzureClient (remote)">
+    ```typescript
+    import {
+      AzureClient,
+      AzureRemoteConnectionConfig,
+      AzureFunctionTokenProvider,
+    } from "@fluidframework/azure-client";
+    import { ContainerSchema } from "fluid-framework";
+import { SharedMap } from "fluid-framework/legacy";
+
+    const connectionConfig: AzureRemoteConnectionConfig = {
+      type: "remote",
+      tenantId: "your-tenant-id",
+      endpoint: "https://your-endpoint.azure.com",
+      tokenProvider: new AzureFunctionTokenProvider(
+        "https://your-function.azurewebsites.net/api/GetFluidToken",
+        { id: "user1", name: "User One" },
+      ),
+    };
+
+    const client = new AzureClient({ connection: connectionConfig });
+
+    const schema = {
+      initialObjects: { map: SharedMap },
+    } satisfies ContainerSchema;
+
+    // Create
+    const { container } = await client.createContainer(schema, "2");
+    const id = await container.attach();
+
+    // Load
+    const { container: existing } = await client.getContainer(id, schema, "2");
+    ```
+  </Tab>
+  <Tab title="AzureClient (local)">
+    ```typescript
+    import {
+      AzureClient,
+      AzureLocalConnectionConfig,
+    } from "@fluidframework/azure-client";
+    import { InsecureTokenProvider } from "@fluidframework/test-runtime-utils/internal";
+
+    // Start the local service first:
+    // npx @fluidframework/azure-local-service@latest
+
+    const connectionConfig: AzureLocalConnectionConfig = {
+      type: "local",
+      tokenProvider: new InsecureTokenProvider("fooBar", {
+        id: "user1",
+        name: "Test User",
+      }),
+      endpoint: "http://localhost:7070",
+    };
+
+    const client = new AzureClient({ connection: connectionConfig });
+    ```
+  </Tab>
+</Tabs>
+
+### `AzureRemoteConnectionConfig` properties
+
+| Property | Type | Description |
+|---|---|---|
+| `type` | `"remote"` | Discriminator that selects the remote Azure Fluid Relay service |
+| `tenantId` | `string` | Your Azure Fluid Relay tenant ID, provided during onboarding |
+| `endpoint` | `string` | The service discovery URL for your Azure Fluid Relay instance |
+| `tokenProvider` | `ITokenProvider` | Implementation that supplies signed JWT tokens to authenticate clients |
+
+## Token Providers
+
+Fluid uses JWT tokens to authenticate clients with the Fluid service. The token provider is the component responsible for fetching or generating those tokens.
+
+<Tabs>
+  <Tab title="InsecureTokenProvider (dev only)">
+    ```typescript
+    import { InsecureTokenProvider } from "@fluidframework/test-runtime-utils/internal";
+
+    // Only for local development — embeds a shared key directly in the client.
+    // NEVER use in production.
+    const tokenProvider = new InsecureTokenProvider("any-secret-key", {
+      id: "user-123",
+      name: "Alice",
+    });
+    ```
+  </Tab>
+  <Tab title="AzureFunctionTokenProvider (production)">
+    ```typescript
+    import { AzureFunctionTokenProvider } from "@fluidframework/azure-client";
+
+    // Calls a secure Azure Function that signs the token server-side.
+    // The tenant key never leaves your backend.
+    const tokenProvider = new AzureFunctionTokenProvider(
+      "https://your-function.azurewebsites.net/api/GetFluidToken",
+      { id: "user-123", name: "Alice" },
+    );
+    ```
+  </Tab>
+  <Tab title="Custom ITokenProvider">
+    ```typescript
+    import type { ITokenProvider, ITokenResponse } from "@fluidframework/routerlicious-driver";
+
+    class MyTokenProvider implements ITokenProvider {
+      async fetchOrdererToken(
+        tenantId: string,
+        documentId?: string,
+      ): Promise<ITokenResponse> {
+        const token = await myBackend.getFluidToken({ tenantId, documentId });
+        return { jwt: token };
+      }
+
+      async fetchStorageToken(
+        tenantId: string,
+        documentId: string,
+      ): Promise<ITokenResponse> {
+        const token = await myBackend.getFluidToken({ tenantId, documentId });
+        return { jwt: token };
+      }
+    }
+
+    const tokenProvider = new MyTokenProvider();
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  `InsecureTokenProvider` embeds your tenant key directly in client-side code. It is intended only for local development. For any deployed environment, use `AzureFunctionTokenProvider` or implement your own `ITokenProvider` that calls a secure backend endpoint.
+</Warning>
+
+## Creating and Loading Containers
+
+Both `TinyliciousClient` and `AzureClient` expose the same two methods: `createContainer` and `getContainer`. The signatures are identical, making it trivial to swap clients.
+
+```typescript
+// Both clients share the same interface
+const { container, services } = await client.createContainer(schema, "2");
+const id = await container.attach();
+
+const { container: existing, services: existingServices } =
+  await client.getContainer(id, schema, "2");
+```
+
+The `services` object provides access to the service audience — the set of currently connected members — and is specific to each service client.
+
+## Error Handling
+
+Container operations can fail due to network issues, authentication errors, or service outages. Wrap async calls in try/catch blocks and listen to the `"disposed"` event for runtime errors.
+
+```typescript
+try {
+  const { container } = await client.getContainer(id, schema, "2");
+
+  container.on("disposed", (error) => {
+    if (error) {
+      // The container was closed due to an unrecoverable error
+      console.error("Container error:", error.message);
+      // Prompt the user to reload or show an error state
+    }
+  });
+} catch (err) {
+  // Failed to connect or load — likely a network or auth error
+  console.error("Failed to load container:", err);
+}
+```
+
+<Accordion title="What happens during reconnection?">
+  Fluid Framework automatically attempts to reconnect when the network connection is lost. During reconnection the container's `connectionState` transitions through `Disconnected` → `EstablishingConnection` → `CatchingUp` → `Connected`.
+
+  Local changes made while disconnected are buffered and replayed once reconnection succeeds. The `isDirty` flag remains `true` until those buffered operations are acknowledged by the service.
+
+  Listen to the `"connected"` and `"disconnected"` events on the container to update your UI accordingly.
+</Accordion>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Containers" icon="box" href="/guides/containers">
+    Review container schema, lifecycle, and the IFluidContainer interface
+  </Card>
+  <Card title="Local Development" icon="terminal" href="/advanced/local-development">
+    Set up a complete local development environment
+  </Card>
+  <Card title="Azure Client API" icon="brackets-curly" href="/api/azure-client">
+    Full API reference for AzureClient
+  </Card>
+  <Card title="Tinylicious Client API" icon="brackets-curly" href="/api/tinylicious-client">
+    Full API reference for TinyliciousClient
+  </Card>
+</CardGroup>

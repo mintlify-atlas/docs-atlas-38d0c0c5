@@ -1,0 +1,640 @@
+---
+title: "@fluidframework/tree"
+description: "API reference for the SharedTree DDS — schema definition, node types, tree utilities, and transactions."
+---
+
+The `@fluidframework/tree` package implements SharedTree, the primary DDS for Fluid Framework applications. Its API surface is fully re-exported from `fluid-framework`, so you do not need to install this package directly unless you are building a low-level integration.
+
+<Tip>
+In most applications, import from `fluid-framework` rather than `@fluidframework/tree` directly.
+</Tip>
+
+```typescript
+import {
+  SchemaFactory,
+  TreeViewConfiguration,
+  Tree,
+  TreeNode,
+} from "fluid-framework";
+```
+
+---
+
+## SchemaFactory
+
+`SchemaFactory` is the entry point for defining the shape of a SharedTree. Instantiate it with a scope string that namespaces all schema identifiers.
+
+```typescript
+const sf = new SchemaFactory("com.example");
+```
+
+<ParamField path="scope" type="string" required>
+  A namespace prefix applied to every schema name, producing identifiers like `"com.example.MyObject"`. Use a stable reverse-DNS string to avoid collisions across packages.
+</ParamField>
+
+### Node creation methods
+
+#### `sf.object(name, fields)`
+
+Creates a named object node schema. The resulting class can be used anywhere a schema is expected and instantiated with `new MyClass({ ... })`.
+
+```typescript
+class Point extends sf.object("Point", {
+  x: sf.number,
+  y: sf.number,
+}) {}
+
+// Instantiate (unhydrated):
+const pt = new Point({ x: 1, y: 2 });
+```
+
+<ParamField path="name" type="string" required>
+  Schema name (scoped with the factory's scope prefix).
+</ParamField>
+
+<ParamField path="fields" type="Record<string, ImplicitFieldSchema>" required>
+  A plain object mapping field names to their schemas. Use `sf.required(...)`, `sf.optional(...)`, or a schema class directly.
+</ParamField>
+
+---
+
+#### `sf.array(name, allowedTypes)`
+
+Creates a named array node schema. The resulting node behaves like a typed, mutable array.
+
+```typescript
+class TodoList extends sf.array("TodoList", TodoItem) {}
+```
+
+<ParamField path="name" type="string" required>
+  Schema name.
+</ParamField>
+
+<ParamField path="allowedTypes" type="ImplicitAllowedTypes" required>
+  The schema (or union of schemas) for array elements.
+</ParamField>
+
+You can also create an anonymous structural array without a name:
+
+```typescript
+// Inline anonymous array field
+const fields = { items: sf.array(sf.string) };
+```
+
+---
+
+#### `sf.map(name, allowedTypes)`
+
+Creates a named map node schema. Keys are always strings; values match the allowed types.
+
+```typescript
+class StringMap extends sf.map("StringMap", sf.string) {}
+```
+
+<ParamField path="name" type="string" required>
+  Schema name.
+</ParamField>
+
+<ParamField path="allowedTypes" type="ImplicitAllowedTypes" required>
+  The schema (or union of schemas) for map values.
+</ParamField>
+
+---
+
+### Field kind helpers
+
+#### `sf.required(allowedTypes, props?)`
+
+Marks a field as required. This is the default when you pass a schema directly as a field value. The field must always have a value.
+
+```typescript
+class Wrapper extends sf.object("Wrapper", {
+  content: sf.required(sf.string),
+}) {}
+```
+
+#### `sf.optional(allowedTypes, props?)`
+
+Marks a field as optional. The field value may be `undefined`.
+
+```typescript
+class Note extends sf.object("Note", {
+  subtitle: sf.optional(sf.string),
+}) {}
+```
+
+#### `sf.identifier`
+
+A special field kind for a stable, unique string identifier that is automatically generated when a node is created. Returns a `FieldSchema<FieldKind.Identifier, typeof SchemaFactory.string>`.
+
+```typescript
+class Item extends sf.object("Item", {
+  id: sf.identifier,
+  label: sf.string,
+}) {}
+```
+
+Use `Tree.shortId(node)` to get a short numeric form of the identifier.
+
+---
+
+### Primitive leaf schemas
+
+These are static properties on `SchemaFactory` (available on both the class and instances) that represent built-in leaf value types.
+
+| Property | TypeScript type | Notes |
+|---|---|---|
+| `sf.string` | `string` | UTF-16 string |
+| `sf.number` | `number` | IEEE 754 double |
+| `sf.boolean` | `boolean` | |
+| `sf.null` | `null` | |
+| `sf.handle` | `IFluidHandle` | Reference to another Fluid object |
+
+```typescript
+class Doc extends sf.object("Doc", {
+  title: sf.string,
+  count: sf.number,
+  active: sf.boolean,
+  metadata: sf.optional(sf.null),
+}) {}
+```
+
+---
+
+## TreeViewConfiguration
+
+Configures the typed view returned by `sharedTree.viewWith(config)`.
+
+```typescript
+import { TreeViewConfiguration } from "fluid-framework";
+
+const config = new TreeViewConfiguration({ schema: AppRoot });
+```
+
+<ParamField path="schema" type="ImplicitFieldSchema" required>
+  The root schema. Typically a class created with `sf.object(...)`, `sf.array(...)`, or `sf.optional(SomeClass)`.
+</ParamField>
+
+<ParamField path="enableSchemaValidation" type="boolean" default="false">
+  Enables runtime schema validation on every node read. Recommended during development to catch schema mismatches early.
+</ParamField>
+
+<ParamField path="preventAmbiguity" type="boolean" default="false">
+  Throws during configuration if the schema is ambiguous — that is, if a value could match more than one type without a structural discriminant.
+</ParamField>
+
+---
+
+## TreeView\<TSchema\>
+
+A typed, live view of a SharedTree returned by `sharedTree.viewWith(config)`. Implements `IDisposable`.
+
+```typescript
+const view = sharedTree.viewWith(new TreeViewConfiguration({ schema: AppRoot }));
+```
+
+### Properties and methods
+
+<ResponseField name="root" type="TreeFieldFromImplicitField<TSchema>">
+  The root node. Read to access the tree; assign to replace the root atomically.
+
+  ```typescript
+  // Read
+  console.log(view.root.title);
+
+  // Replace root
+  view.root = new AppRoot({ title: "New root", items: [] });
+  ```
+</ResponseField>
+
+<ResponseField name="events" type="Listenable<TreeViewEvents>">
+  Event emitter. Subscribe to tree-level events.
+
+  ```typescript
+  view.events.on("rootChanged", () => {
+    console.log("Root was replaced:", view.root);
+  });
+  ```
+
+  Available events:
+
+  | Event | Payload | Description |
+  |---|---|---|
+  | `rootChanged` | `()` | Root node was replaced. |
+  | `commitApplied` | `(data: CommitMetadata, getRevertible?)` | A commit was applied; optionally capture a revertible. |
+  | `schemaChanged` | `()` | The stored schema changed. |
+</ResponseField>
+
+<ResponseField name="compatibility" type="SchemaCompatibilityStatus">
+  Describes the relationship between the view schema and the stored schema.
+
+  <Expandable title="properties">
+    <ResponseField name="canView" type="boolean">
+      The stored schema is compatible with the view schema and the tree can be read.
+    </ResponseField>
+    <ResponseField name="canUpgrade" type="boolean">
+      The view schema is a superset of the stored schema and can be upgraded.
+    </ResponseField>
+    <ResponseField name="isEquivalent" type="boolean">
+      Both schemas are identical.
+    </ResponseField>
+    <ResponseField name="canInitialize" type="boolean">
+      The tree has never been initialized and `view.initialize()` can be called.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="initialize(content)" type="void">
+  Sets the initial content of a newly created, empty tree. Call this exactly once, right after creating a new container.
+
+  ```typescript
+  view.initialize(new AppRoot({ title: "My App", items: [] }));
+  ```
+</ResponseField>
+
+<ResponseField name="upgradeSchema()" type="void">
+  Upgrades the stored schema to match the view schema. Only valid when `compatibility.canUpgrade` is `true`. See [Schema evolution](/advanced/schema-evolution).
+</ResponseField>
+
+---
+
+## Tree namespace
+
+`Tree` is a singleton object that provides static utility methods for inspecting and manipulating tree nodes. Import it alongside your schema:
+
+```typescript
+import { Tree } from "fluid-framework";
+```
+
+### Type checking and schema
+
+<ResponseField name="Tree.is(value, schema)" type="boolean">
+  Type-narrowing check. Returns `true` if `value` is a tree node that matches `schema`.
+
+  ```typescript
+  if (Tree.is(node, TodoItem)) {
+    // node is narrowed to TodoItem
+    console.log(node.label);
+  }
+  ```
+
+  <Expandable title="parameters">
+    <ResponseField name="value" type="unknown" required>
+      Any value to test.
+    </ResponseField>
+    <ResponseField name="schema" type="ImplicitAllowedTypes" required>
+      The schema class or union to test against.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="Tree.schema(node)" type="TreeNodeSchema">
+  Returns the schema class of a node or leaf value. Useful for dynamic dispatch.
+
+  ```typescript
+  const schema = Tree.schema(node);
+  console.log(schema.identifier); // e.g. "com.example.TodoItem"
+  ```
+</ResponseField>
+
+---
+
+### Navigation
+
+<ResponseField name="Tree.parent(node)" type="TreeNode | undefined">
+  Returns the parent node, or `undefined` if the node is the root.
+
+  ```typescript
+  const parent = Tree.parent(item);
+  ```
+</ResponseField>
+
+<ResponseField name="Tree.key(node)" type="string | number">
+  Returns the field key of this node within its parent — a string for object and map fields, or a numeric index for array fields.
+
+  ```typescript
+  const key = Tree.key(item); // e.g. "title" or 3
+  ```
+</ResponseField>
+
+<ResponseField name="Tree.status(node)" type="TreeStatus">
+  Returns the current status of a node in the document.
+
+  | Value | Meaning |
+  |---|---|
+  | `InDocument` (0) | Node is in the document. |
+  | `Removed` (1) | Node has been removed but may be restored. |
+  | `Deleted` (2) | Node is permanently removed. |
+  | `New` (3) | Node is unhydrated (not yet inserted). |
+</ResponseField>
+
+<ResponseField name="Tree.contains(node, other)" type="boolean">
+  Returns `true` if `other` is a descendant of `node` (or equals `node`).
+</ResponseField>
+
+---
+
+### Events
+
+<ResponseField name="Tree.on(node, event, handler)" type="() => void">
+  Subscribes to events on a specific node. Returns an unsubscribe function.
+
+  ```typescript
+  const off = Tree.on(myNode, "nodeChanged", () => {
+    console.log("Node changed");
+  });
+
+  // Later:
+  off();
+  ```
+
+  Available events:
+
+  | Event | Payload | Fires when |
+  |---|---|---|
+  | `nodeChanged` | `()` | The node's immediate properties changed. |
+  | `treeChanged` | `()` | Any node in the subtree rooted at this node changed. |
+
+  <Expandable title="parameters">
+    <ResponseField name="node" type="TreeNode" required>
+      The node to subscribe to.
+    </ResponseField>
+    <ResponseField name="event" type="nodeChanged | treeChanged" required>
+      The event name.
+    </ResponseField>
+    <ResponseField name="handler" type="function" required>
+      The listener to invoke when the event fires.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+### Identifiers
+
+<ResponseField name="Tree.shortId(node)" type="number | string | undefined">
+  Returns a short, compact form of a node's `sf.identifier` field. Returns a number when the identifier was generated locally in the current session, otherwise a string UUID. Returns `undefined` if the node has no identifier field.
+
+  ```typescript
+  const id = Tree.shortId(item);
+  ```
+</ResponseField>
+
+---
+
+### Transactions
+
+<ResponseField name="Tree.runTransaction(nodeOrView, fn, preconditions?)" type="TResult | typeof rollback">
+  Runs `fn` as an atomic transaction. All changes made inside `fn` are committed together or rolled back together.
+
+  ```typescript
+  // Using a node
+  Tree.runTransaction(myList, (list) => {
+    list.insertAtEnd(new TodoItem({ label: "Buy milk" }));
+    list.insertAtEnd(new TodoItem({ label: "Do laundry" }));
+  });
+
+  // Using the view
+  Tree.runTransaction(view, (root) => {
+    root.title = "Updated";
+  });
+
+  // Roll back manually
+  import { rollback } from "fluid-framework";
+
+  Tree.runTransaction(myList, (list) => {
+    list.insertAtEnd(new TodoItem({ label: "test" }));
+    return rollback; // Reverts the insert
+  });
+  ```
+
+  <Expandable title="parameters">
+    <ResponseField name="nodeOrView" type="TreeNode | TreeView<any>" required>
+      The node or view that scopes the transaction.
+    </ResponseField>
+    <ResponseField name="fn" type="(nodeOrRoot) => TResult | typeof rollback" required>
+      The transaction body. Return `rollback` to abort.
+    </ResponseField>
+    <ResponseField name="preconditions" type="readonly TransactionConstraint[]">
+      Optional constraints (e.g. `NodeInDocumentConstraint`) that must hold for the transaction to commit.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## Node types
+
+### TreeObjectNode
+
+Object nodes are instances of classes defined with `sf.object(...)`. Fields are accessed and mutated as ordinary JavaScript properties.
+
+```typescript
+class Task extends sf.object("Task", {
+  label: sf.string,
+  done: sf.boolean,
+  priority: sf.optional(sf.number),
+}) {}
+
+// Access
+console.log(task.label);
+
+// Mutate
+task.done = true;
+task.priority = 1;
+```
+
+---
+
+### TreeArrayNode
+
+Array nodes are instances of classes defined with `sf.array(...)`. They implement `ReadonlyArray<T>` and expose mutation methods.
+
+```typescript
+class TaskList extends sf.array("TaskList", Task) {}
+```
+
+#### Mutation methods
+
+<ResponseField name="insertAtStart(...items)" type="void">
+  Inserts one or more items at index 0.
+</ResponseField>
+
+<ResponseField name="insertAtEnd(...items)" type="void">
+  Appends one or more items to the end.
+</ResponseField>
+
+<ResponseField name="insertAt(index, ...items)" type="void">
+  Inserts items at the given index, shifting existing items right.
+</ResponseField>
+
+<ResponseField name="push(...items)" type="void">
+  Alias for `insertAtEnd`. Appends items to the end.
+</ResponseField>
+
+<ResponseField name="removeAt(index)" type="void">
+  Removes the item at the given index.
+</ResponseField>
+
+<ResponseField name="removeRange(start?, end?)" type="void">
+  Removes items in the half-open range `[start, end)`. Omit both to clear the array.
+</ResponseField>
+
+#### Move methods
+
+<ResponseField name="moveToStart(sourceIndex, source?)" type="void">
+  Moves the item at `sourceIndex` to the start. Optionally moves from another array node `source`.
+</ResponseField>
+
+<ResponseField name="moveToEnd(sourceIndex, source?)" type="void">
+  Moves the item at `sourceIndex` to the end.
+</ResponseField>
+
+<ResponseField name="moveToIndex(destinationGap, sourceIndex, source?)" type="void">
+  Moves the item at `sourceIndex` to `destinationGap`.
+</ResponseField>
+
+<ResponseField name="moveRangeToStart(sourceStart, sourceEnd, source?)" type="void">
+  Moves the range `[sourceStart, sourceEnd)` to the start.
+</ResponseField>
+
+<ResponseField name="moveRangeToEnd(sourceStart, sourceEnd, source?)" type="void">
+  Moves the range `[sourceStart, sourceEnd)` to the end.
+</ResponseField>
+
+<ResponseField name="moveRangeToIndex(destinationGap, sourceStart, sourceEnd, source?)" type="void">
+  Moves the range `[sourceStart, sourceEnd)` to `destinationGap`.
+</ResponseField>
+
+#### Example
+
+```typescript
+const list = view.root.tasks;
+
+// Append
+list.insertAtEnd(new Task({ label: "Buy milk", done: false }));
+
+// Remove first item
+list.removeAt(0);
+
+// Move item at index 2 to the start
+list.moveToStart(2);
+
+// Clear all items
+list.removeRange();
+```
+
+#### Spread helper
+
+Use `TreeArrayNode.spread(iterable)` to pass an iterable as a single argument to insert methods without spreading:
+
+```typescript
+const items = [new Task({ label: "A", done: false })];
+list.insertAtEnd(TreeArrayNode.spread(items));
+```
+
+---
+
+### TreeMapNode
+
+Map nodes are instances of classes defined with `sf.map(...)`. Keys are always strings. They implement `ReadonlyMap<string, T>` and expose mutation methods.
+
+```typescript
+class AnnotationMap extends sf.map("AnnotationMap", sf.string) {}
+```
+
+<ResponseField name="set(key, value)" type="void">
+  Sets the value for `key`. Pass `undefined` to delete the entry.
+
+  ```typescript
+  annotations.set("color", "red");
+  ```
+</ResponseField>
+
+<ResponseField name="delete(key)" type="void">
+  Removes the entry for `key`.
+</ResponseField>
+
+<ResponseField name="get(key)" type="T | undefined">
+  Returns the value for `key`, or `undefined` if absent.
+</ResponseField>
+
+<ResponseField name="has(key)" type="boolean">
+  Returns `true` if `key` exists in the map.
+</ResponseField>
+
+<ResponseField name="keys()" type="IterableIterator<string>">
+  Returns an iterator over all keys.
+</ResponseField>
+
+<ResponseField name="values()" type="IterableIterator<T>">
+  Returns an iterator over all values.
+</ResponseField>
+
+<ResponseField name="entries()" type="IterableIterator<[string, T]>">
+  Returns an iterator over `[key, value]` pairs.
+</ResponseField>
+
+---
+
+## Full example
+
+```typescript
+import {
+  SchemaFactory,
+  TreeViewConfiguration,
+  Tree,
+} from "fluid-framework";
+
+const sf = new SchemaFactory("com.example.todo");
+
+class TodoItem extends sf.object("TodoItem", {
+  id: sf.identifier,
+  label: sf.string,
+  done: sf.boolean,
+  tags: sf.array(sf.string),
+}) {}
+
+class TodoApp extends sf.object("TodoApp", {
+  title: sf.string,
+  items: sf.array(TodoItem),
+}) {}
+
+// -- In your app setup --
+
+const view = sharedTree.viewWith(new TreeViewConfiguration({ schema: TodoApp }));
+
+if (view.compatibility.canInitialize) {
+  view.initialize(new TodoApp({ title: "My Todos", items: [] }));
+}
+
+const root = view.root;
+
+// Add an item in a transaction
+Tree.runTransaction(root.items, (items) => {
+  items.insertAtEnd(
+    new TodoItem({ label: "Buy milk", done: false, tags: ["errands"] })
+  );
+});
+
+// React to changes
+Tree.on(root.items, "nodeChanged", () => {
+  console.log("Items changed, count:", root.items.length);
+});
+
+// Type-narrow a node
+for (const item of root.items) {
+  if (Tree.is(item, TodoItem)) {
+    console.log(Tree.shortId(item), item.label);
+  }
+}
+```
+
+---
+
+## Related pages
+
+- [fluid-framework API reference](/api/fluid-framework) — container and DDS types
+- [Shared Tree data structure](/data-structures/shared-tree) — conceptual overview
+- [Schema evolution](/advanced/schema-evolution) — upgrading schemas safely
+- [API support levels](/advanced/api-support-levels) — understanding stability tags

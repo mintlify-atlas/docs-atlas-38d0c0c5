@@ -1,0 +1,272 @@
+---
+title: "Core concepts"
+description: "The mental model behind Fluid Framework: containers, DDSes, service clients, merge resolution, API stability, and session state."
+---
+
+This page explains the core abstractions in Fluid Framework and how they fit together. Reading it will give you a solid mental model before diving into the guides and API reference.
+
+## Containers
+
+A **container** is the fundamental unit of collaboration in Fluid Framework. Think of it as a shared document: it holds your distributed data structures, has a unique ID, and is owned by a Fluid service. Every client that wants to collaborate on the same data connects to the same container by that ID.
+
+Containers are created and retrieved through a **service client** (such as `TinyliciousClient` or `AzureClient`):
+
+```typescript
+// Create a new container (first user)
+const { container } = await client.createContainer(containerSchema, "2");
+const containerId = await container.attach();
+
+// Load an existing container (subsequent users)
+const { container } = await client.getContainer(containerId, containerSchema, "2");
+```
+
+The **container schema** declares which distributed data structures live inside the container and under what names they are accessible via `container.initialObjects`.
+
+### Attach state
+
+A container starts life **detached** — it exists only in local memory and has not yet been uploaded to the service. Calling `container.attach()` uploads it and returns its permanent ID. After that, the container is **attached** and any client with the ID can join.
+
+| `AttachState` | Meaning |
+|---|---|
+| `Detached` | Created locally, not yet uploaded to the service |
+| `Attaching` | Upload in progress |
+| `Attached` | Persistent, reachable by other clients |
+
+<Note>
+  The `AttachState` enum is exported from `fluid-framework`. You can read `container.attachState` to check the current state at any time.
+</Note>
+
+## Distributed data structures (DDSes)
+
+A **distributed data structure** (DDS) is a collaborative object that automatically synchronizes writes across all connected clients. DDSes look like ordinary JavaScript objects, but every mutation is captured as a serializable operation, sent to the Fluid service, sequenced, and applied to every peer.
+
+### Available DDSes
+
+| DDS | Import | Use case |
+|---|---|---|
+| `SharedTree` | `fluid-framework` | Structured, hierarchical data — the recommended choice for all new apps |
+| `SharedMap` | `fluid-framework/legacy` | Key/value pairs (legacy, use SharedTree instead) |
+| `SharedDirectory` | `fluid-framework/legacy` | Nested key/value hierarchy (legacy) |
+| `SharedString` | `fluid-framework/legacy` | Collaborative rich text (legacy) |
+
+<Warning>
+  As of version 2.0, `SharedMap`, `SharedDirectory`, and `SharedString` are marked **legacy**. They remain supported for existing applications but `SharedTree` should be used for all new development.
+</Warning>
+
+### SharedTree and SchemaFactory
+
+SharedTree is a strongly typed, hierarchical DDS. You describe your data model with a **schema** using `SchemaFactory`, and SharedTree enforces that schema at runtime.
+
+```typescript
+import { SchemaFactory, TreeViewConfiguration, SharedTree } from "fluid-framework";
+
+const sf = new SchemaFactory("com.example.my-app");
+
+class Item extends sf.object("Item", {
+  name: sf.string,
+  done: sf.boolean,
+}) {}
+
+class TodoList extends sf.object("TodoList", {
+  items: sf.array(Item),
+}) {}
+
+const config = new TreeViewConfiguration({ schema: TodoList });
+```
+
+Once you have a container with a `SharedTree` in its `initialObjects`, you open a **view** with your config:
+
+```typescript
+const view = container.initialObjects.myTree.viewWith(config);
+
+if (view.compatibility.canInitialize) {
+  view.initialize(new TodoList({ items: [] }));
+}
+
+const root = view.root; // Typed as TodoList
+root.items.insertAtEnd(new Item({ name: "Buy groceries", done: false }));
+```
+
+### DDSes vs. plain JavaScript objects
+
+| Plain JS object | DDS |
+|---|---|
+| Lives only in one process | Shared across all connected clients |
+| Changes are not broadcast | Every mutation is sent to all peers |
+| Lost when the page reloads | Persisted by the Fluid service |
+| No conflict resolution | Deterministic merge resolution |
+
+<Tip>
+  Because DDSes synchronize automatically, you do not need to implement any WebSocket, polling, or state-diffing logic yourself. Write to the DDS; Fluid handles the rest.
+</Tip>
+
+## Service clients
+
+A **service client** is the bridge between your application and the Fluid ordering service. It creates and loads containers, provides the connection to the service, and exposes the audience (the set of connected users).
+
+Fluid ships with two service clients:
+
+### TinyliciousClient
+
+`@fluidframework/tinylicious-client` connects to **Tinylicious**, a minimal in-process Fluid server designed for local development. Start it with `npx tinylicious` and it listens on port 7070.
+
+```typescript
+import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+
+const client = new TinyliciousClient();
+```
+
+`TinyliciousClient` requires no configuration. It is not suitable for production because Tinylicious stores data in memory and has no authentication.
+
+### AzureClient
+
+`@fluidframework/azure-client` connects to **Azure Fluid Relay**, Microsoft's managed Fluid ordering and storage service.
+
+```typescript
+import { AzureClient } from "@fluidframework/azure-client";
+
+const client = new AzureClient({
+  connection: {
+    tenantId: "my-tenant-id",
+    tokenProvider: myTokenProvider,
+    endpoint: "https://my-tenant.eu.fluidrelay.azure.com",
+    type: "remote",
+  },
+});
+```
+
+<Note>
+  For local testing with `AzureClient`, you can point it at a local Azure Fluid Relay emulator by setting `type: "local"`. See the [service clients guide](/guides/service-clients) for full configuration details.
+</Note>
+
+### What the service provides
+
+| Responsibility | Who handles it |
+|---|---|
+| Operation sequencing | Fluid service |
+| Summary storage (snapshots) | Fluid service |
+| Client authentication | Service client + your token provider |
+| Conflict resolution | Fluid Framework client library |
+| UI rendering | Your application |
+
+## Merge resolution
+
+Fluid's merge model is the key to making collaboration feel seamless.
+
+### Optimistic local updates
+
+When you write to a DDS, the change is applied **locally and immediately** — your own UI does not wait for a round-trip to the server. This is called an **optimistic update**. The same write is also serialized into an operation and sent to the Fluid service.
+
+### Sequential ordering
+
+The Fluid service acts as a total order broadcast: it assigns every incoming operation a monotonically increasing **sequence number** and fans the sequenced operation out to all connected clients. This gives a single, globally agreed-upon ordering of all operations from all clients.
+
+### Conflict-free convergence
+
+When a client receives a sequenced operation, it **rebases** any of its own pending (not-yet-sequenced) operations over the incoming change. Because every client applies the same sequence of operations using the same deterministic rules, they all converge to the same final state — without locks, without last-write-wins data loss, and without asking the user to resolve a conflict.
+
+```
+Client A writes op1, Client B writes op2 (at the "same" time)
+         ↓                   ↓
+   Service sequences: op1, op2
+         ↓                   ↓
+Both clients apply op1 then op2 → identical state ✓
+```
+
+<Note>
+  SharedTree's merge rules are designed to be **semantically meaningful** for hierarchical data — for example, concurrent inserts into an array preserve both inserts rather than dropping one.
+</Note>
+
+## API stability tiers
+
+Fluid Framework packages expose their APIs through a tiered stability system. The tier is indicated by a JSDoc tag in the source and controls which import path you use.
+
+| Tier | Import path | Stability guarantee |
+|---|---|---|
+| `public` | `fluid-framework` | Stable. Follows SemVer. Breaking changes only in major versions. |
+| `beta` | `fluid-framework/beta` | Functional but subject to change. Use `~` version ranges. |
+| `alpha` | `fluid-framework/alpha` | Experimental. Can change in any release. |
+| `legacy` | `fluid-framework/legacy` | Stable but deprecated. Will be removed in a future major version. |
+
+```typescript
+// Public (stable) API
+import { SharedTree, SchemaFactory } from "fluid-framework";
+
+// Beta API
+import { SomeNewFeature } from "fluid-framework/beta";
+
+// Alpha API
+import { configuredSharedTree } from "fluid-framework/alpha";
+
+// Legacy API (deprecated, avoid for new code)
+import { SharedMap } from "fluid-framework/legacy";
+```
+
+<Tip>
+  When building a new application, start with the `public` import path. Only reach into `/beta` or `/alpha` when you need a specific feature that is not yet stable, and pin your dependency with `~` rather than `^`.
+</Tip>
+
+See [API support levels](/advanced/api-support-levels) for the full policy.
+
+## Sessions: connected and disconnected
+
+A client's relationship to the Fluid service at any given moment is described by its **connection state**.
+
+| `ConnectionState` | Meaning |
+|---|---|
+| `Disconnected` | No active connection to the service |
+| `EstablishingConnection` | Handshake in progress |
+| `CatchingUp` | Connected but applying missed ops from the service |
+| `Connected` | Fully connected, sending and receiving ops in real time |
+
+You can read `container.connectionState` and listen for the `"connected"` and `"disconnected"` events:
+
+```typescript
+import { ConnectionState } from "fluid-framework";
+
+container.on("connected", () => {
+  console.log("Online — changes are syncing in real time");
+});
+
+container.on("disconnected", () => {
+  console.log("Offline — changes are queued locally");
+});
+
+const isConnected = container.connectionState === ConnectionState.Connected;
+```
+
+### Offline behavior
+
+When a client is disconnected, writes to DDSes are still accepted and queued locally. When the connection is restored, queued operations are sent to the service and sequenced normally. Your UI should reflect the connection state so users understand when they are working offline.
+
+---
+
+## Frequently asked questions
+
+<AccordionGroup>
+
+<Accordion title="Can I use Fluid Framework without TypeScript?">
+  Yes. The packages are published as JavaScript with `.d.ts` type declarations. However, the schema API for SharedTree is designed around TypeScript's type system and provides significantly better developer experience with TypeScript. Plain JavaScript works but you lose the type inference on tree nodes.
+</Accordion>
+
+<Accordion title="How does Fluid handle large data?">
+  SharedTree is designed to support **partial views** in future releases — loading and editing subsets of a large tree without fetching the whole document. Today, the full tree is loaded by each client. For very large datasets, consider storing only the structure and collaborative state in Fluid and keeping binary assets (images, files) in blob storage, referenced by handle.
+</Accordion>
+
+<Accordion title="What happens when two clients edit the same field at the same time?">
+  For primitive fields (strings, numbers, booleans), the last sequenced write wins. For array insertions, both inserts are preserved — the final order depends on the sequence numbers assigned by the service. SharedTree's merge semantics are deterministic: given the same sequence of operations, every client reaches the same result.
+</Accordion>
+
+<Accordion title="Do I need a running server to use Fluid?">
+  During local development you can use `npx tinylicious` to start a zero-config local server. For production you need a hosted Fluid ordering service, typically Azure Fluid Relay. There is no purely peer-to-peer mode in the current Fluid architecture — the service is responsible for sequencing operations.
+</Accordion>
+
+<Accordion title="How do I handle schema migrations?">
+  Schema evolution in SharedTree requires careful planning because existing documents must remain readable by older clients. The recommended approach uses additive changes (adding optional fields) and a versioned schema pattern. See the [schema evolution guide](/advanced/schema-evolution) for details.
+</Accordion>
+
+<Accordion title="What is the difference between a container and a data object?">
+  A **container** is the top-level Fluid unit, analogous to a document file. It is identified by an ID, stored by the service, and contains one or more DDSes. A **data object** (from `@fluidframework/aqueduct`) is a higher-level abstraction that wraps a `SharedDirectory` root and provides lifecycle hooks (`initializingFirstTime`, `hasInitialized`). Data objects are useful for organizing complex collaborative components but are optional — you can use DDSes directly in `initialObjects` without them.
+</Accordion>
+
+</AccordionGroup>

@@ -1,0 +1,437 @@
+---
+title: "@fluidframework/azure-client"
+description: "Service client for connecting Fluid containers to Azure Fluid Relay."
+---
+
+The `@fluidframework/azure-client` package provides a simple and powerful way to consume collaborative Fluid data with the Azure Fluid Relay service. `AzureClient` is the primary entry point — it creates and retrieves [containers](/guides/containers) backed by either a live Azure Fluid Relay instance or a local development server.
+
+## Installation
+
+<CodeGroup>
+
+```bash npm
+npm install @fluidframework/azure-client
+```
+
+```bash yarn
+yarn add @fluidframework/azure-client
+```
+
+```bash pnpm
+pnpm add @fluidframework/azure-client
+```
+
+</CodeGroup>
+
+### API import paths
+
+This package separates its APIs by support level using `package.json` exports.
+
+| Import path | API tier |
+|---|---|
+| `@fluidframework/azure-client` | `public` (stable, SemVer) |
+| `@fluidframework/azure-client/legacy` | `legacy` |
+
+See [API support levels](/advanced/api-support-levels) for details on stability guarantees.
+
+---
+
+## AzureClient class
+
+`AzureClient` connects your application to the Azure Fluid Relay service, and provides methods to create and retrieve collaborative containers.
+
+```typescript
+import { AzureClient } from "@fluidframework/azure-client";
+
+const client = new AzureClient(props);
+```
+
+### Constructor
+
+```typescript
+new AzureClient(config: AzureClientProps)
+```
+
+<ParamField path="config" type="AzureClientProps" required>
+  Configuration object for the client instance.
+
+  <Expandable title="AzureClientProps properties">
+    <ParamField path="connection" type="AzureLocalConnectionConfig | AzureRemoteConnectionConfig" required>
+      Service connection details. Use `AzureLocalConnectionConfig` for local development and `AzureRemoteConnectionConfig` for production.
+    </ParamField>
+    <ParamField path="logger" type="ITelemetryBaseLogger">
+      Optional logger instance to receive diagnostic telemetry messages.
+    </ParamField>
+    <ParamField path="configProvider" type="IConfigProviderBase">
+      Optional configuration provider for controlling experimental features. Leave undefined unless you have a specific need.
+    </ParamField>
+    <ParamField path="summaryCompression" type="boolean | ICompressionStorageConfig">
+      Optional. Enables summary compression for storage optimization.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<Note>
+  A single `AzureClient` instance can create and fetch multiple containers from the same Azure Fluid Relay service instance.
+</Note>
+
+### Connection configuration
+
+Choose your connection type based on your environment:
+
+<Tabs>
+  <Tab title="Local (development)">
+    Use `AzureLocalConnectionConfig` to connect to a locally running Azure Fluid Relay instance (e.g., `@fluidframework/azure-local-service`).
+
+    ```typescript
+    import { AzureClient } from "@fluidframework/azure-client";
+    import { InsecureTokenProvider } from "@fluidframework/test-client-utils";
+
+    const clientProps = {
+      connection: {
+        type: "local",
+        tokenProvider: new InsecureTokenProvider("fooBar", {
+          id: "user-123",
+          name: "Test User",
+        }),
+        endpoint: "http://localhost:7070",
+      },
+    };
+
+    const client = new AzureClient(clientProps);
+    ```
+
+    Start the local service first:
+
+    ```bash
+    npx @fluidframework/azure-local-service@latest
+    ```
+
+    <Warning>
+      `InsecureTokenProvider` is intended for local development only. It exposes your tenant key in client-side code and must never be used in production.
+    </Warning>
+  </Tab>
+  <Tab title="Remote (production)">
+    Use `AzureRemoteConnectionConfig` to connect to a deployed Azure Fluid Relay instance. Use `AzureFunctionTokenProvider` to keep the tenant key secret on the server side.
+
+    ```typescript
+    import { AzureClient, AzureFunctionTokenProvider } from "@fluidframework/azure-client";
+
+    const clientProps = {
+      connection: {
+        type: "remote",
+        tenantId: "YOUR-TENANT-ID-HERE",
+        tokenProvider: new AzureFunctionTokenProvider(
+          "https://your-function.azurewebsites.net/api/GetAzureToken",
+          { id: "user-123", name: "User One" },
+        ),
+        endpoint: "https://your-service-endpoint.azure.com",
+      },
+    };
+
+    const client = new AzureClient(clientProps);
+    ```
+  </Tab>
+</Tabs>
+
+#### AzureLocalConnectionConfig
+
+<ParamField path="type" type='"local"' required>
+  Must be set to `"local"`.
+</ParamField>
+<ParamField path="tokenProvider" type="ITokenProvider" required>
+  Token provider. Use `InsecureTokenProvider` for local development.
+</ParamField>
+<ParamField path="endpoint" type="string" required>
+  URL of the local Azure Fluid Relay service. Typically `"http://localhost:7070"`.
+</ParamField>
+
+#### AzureRemoteConnectionConfig
+
+<ParamField path="type" type='"remote"' required>
+  Must be set to `"remote"`.
+</ParamField>
+<ParamField path="tenantId" type="string" required>
+  Your unique tenant identifier provided during Azure Fluid Relay onboarding.
+</ParamField>
+<ParamField path="tokenProvider" type="ITokenProvider" required>
+  Token provider. Use `AzureFunctionTokenProvider` to avoid exposing tenant keys in client-side code.
+</ParamField>
+<ParamField path="endpoint" type="string" required>
+  URI to your Azure Fluid Relay service discovery endpoint.
+</ParamField>
+
+---
+
+## Methods
+
+### createContainer
+
+Creates a new detached container. The container is not connected to the service until you call `container.attach()`.
+
+```typescript
+createContainer(
+  containerSchema: ContainerSchema,
+  compatibilityMode: CompatibilityMode,
+): Promise<{ container: IFluidContainer; services: AzureContainerServices }>
+```
+
+<ParamField path="containerSchema" type="ContainerSchema" required>
+  Defines the initial collaborative objects and optional dynamic object types for the container. See [containers](/guides/containers) for schema details.
+</ParamField>
+<ParamField path="compatibilityMode" type='"1" | "2"' required>
+  Determines the runtime interoperability mode. Use `"2"` for new applications (2.x clients only). Use `"1"` to support interop with 1.x clients.
+</ParamField>
+
+**Returns:** `Promise<{ container: IFluidContainer; services: AzureContainerServices }>`
+
+```typescript
+const schema = {
+  initialObjects: {
+    map1: SharedMap,
+  },
+};
+
+const { container, services } = await client.createContainer(schema, "2");
+
+// Set initial data before attaching
+container.initialObjects.map1.set("key", "value");
+
+// Attach to the service — returns the container ID
+const containerId = await container.attach();
+console.log("Container ID:", containerId);
+```
+
+### getContainer
+
+Retrieves an existing container by its unique ID.
+
+```typescript
+getContainer(
+  id: string,
+  containerSchema: ContainerSchema,
+  compatibilityMode: CompatibilityMode,
+): Promise<{ container: IFluidContainer; services: AzureContainerServices }>
+```
+
+<ParamField path="id" type="string" required>
+  Unique ID of the container. This is the value returned by `container.attach()` when the container was created.
+</ParamField>
+<ParamField path="containerSchema" type="ContainerSchema" required>
+  Must match the schema used when the container was created.
+</ParamField>
+<ParamField path="compatibilityMode" type='"1" | "2"' required>
+  Must match the compatibility mode used when the container was created.
+</ParamField>
+
+**Returns:** `Promise<{ container: IFluidContainer; services: AzureContainerServices }>`
+
+```typescript
+const { container, services } = await client.getContainer(containerId, schema, "2");
+const map1 = container.initialObjects.map1;
+```
+
+### copyContainer
+
+Creates a copy of an existing container, returning a new detached container pre-populated with the source container's data.
+
+```typescript
+copyContainer(
+  id: string,
+  containerSchema: ContainerSchema,
+  compatibilityMode: CompatibilityMode,
+): Promise<{ container: IFluidContainer; services: AzureContainerServices }>
+```
+
+<ParamField path="id" type="string" required>
+  Unique ID of the source container to copy.
+</ParamField>
+<ParamField path="containerSchema" type="ContainerSchema" required>
+  Schema for the new container.
+</ParamField>
+<ParamField path="compatibilityMode" type='"1" | "2"' required>
+  Compatibility mode for the new container.
+</ParamField>
+
+### getContainerVersions
+
+Returns the list of available snapshots (versions) for a container.
+
+```typescript
+getContainerVersions(
+  id: string,
+  options?: AzureGetVersionsOptions,
+): Promise<AzureContainerVersion[]>
+```
+
+<ParamField path="id" type="string" required>
+  Unique ID of the container.
+</ParamField>
+<ParamField path="options" type="AzureGetVersionsOptions">
+  Optional options.
+
+  <Expandable title="properties">
+    <ParamField path="maxCount" type="number" required>
+      Maximum number of versions to retrieve. Defaults to `5`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+**Returns:** `Promise<AzureContainerVersion[]>` — each item has `id: string` and optional `date?: string` (ISO 8601).
+
+### viewContainerVersion
+
+Loads a specific historical version of a container in a read-only, paused state.
+
+```typescript
+viewContainerVersion(
+  id: string,
+  containerSchema: ContainerSchema,
+  version: AzureContainerVersion,
+  compatibilityMode: CompatibilityMode,
+): Promise<{ container: IFluidContainer }>
+```
+
+---
+
+## AzureContainerServices
+
+Returned alongside the container from `createContainer` and `getContainer`. Provides Azure-specific runtime services.
+
+<ResponseField name="audience" type="IAzureAudience">
+  The audience object for the container session. Use it to get the current members and listen for join/leave events.
+</ResponseField>
+
+```typescript
+const { container, services } = await client.getContainer(id, schema, "2");
+
+const audience = services.audience;
+const members = audience.getMembers();
+
+audience.on("membersChanged", () => {
+  console.log("Current members:", audience.getMembers());
+});
+```
+
+`IAzureAudience` is typed as `IServiceAudience<AzureMember>`.
+
+---
+
+## AzureMember
+
+Represents a user connected to an Azure Fluid Relay container session. Extends `IMember`.
+
+<ResponseField name="id" type="string">
+  Stable user identifier. Multiple connections from the same user share this ID. Populated from the `id` field of the token provider user object.
+</ResponseField>
+<ResponseField name="name" type="string">
+  Display name of the user. Populated from the `name` field of the token provider user object.
+</ResponseField>
+<ResponseField name="connections" type="IConnection[]">
+  Array of active connections for this user. A single user may have multiple simultaneous connections (e.g., multiple browser tabs).
+</ResponseField>
+<ResponseField name="additionalDetails" type="T">
+  Optional. Custom, app-specific user metadata passed through the token provider. Must be JSON-serializable.
+</ResponseField>
+
+---
+
+## Token providers
+
+### ITokenProvider interface
+
+The interface that both `InsecureTokenProvider` and `AzureFunctionTokenProvider` implement. You can provide your own implementation for custom authentication flows.
+
+```typescript
+interface ITokenProvider {
+  fetchOrdererToken(
+    tenantId: string,
+    documentId?: string,
+  ): Promise<ITokenResponse>;
+
+  fetchStorageToken(
+    tenantId: string,
+    documentId: string,
+  ): Promise<ITokenResponse>;
+}
+```
+
+### InsecureTokenProvider
+
+Available from `@fluidframework/test-runtime-utils`. Accepts any string as the tenant key and signs tokens locally.
+
+<Warning>
+  `InsecureTokenProvider` must not be used in production. It exposes your tenant secret in client-side code. Use it only for local development and testing against `@fluidframework/azure-local-service`.
+</Warning>
+
+```typescript
+import { InsecureTokenProvider } from "@fluidframework/test-runtime-utils/internal";
+
+const tokenProvider = new InsecureTokenProvider("any-key-for-local", {
+  id: "user-123",
+  name: "Dev User",
+});
+```
+
+### AzureFunctionTokenProvider
+
+Calls an Azure Function endpoint to retrieve tokens without exposing the tenant secret on the client. Pass the URL of your Azure Function and a user object with `id`, `name`, and optional `additionalDetails`.
+
+```typescript
+import { AzureFunctionTokenProvider } from "@fluidframework/azure-client";
+
+const tokenProvider = new AzureFunctionTokenProvider(
+  "https://your-function.azurewebsites.net/api/GetAzureToken",
+  { id: "user-123", name: "User One" },
+);
+```
+
+The Azure Function is responsible for mapping the tenant ID to the tenant key to generate and sign tokens that the service will accept. See [connecting services](/advanced/connecting-services) for guidance on implementing the Azure Function.
+
+---
+
+## Complete example
+
+```typescript
+import { AzureClient, AzureFunctionTokenProvider } from "@fluidframework/azure-client";
+import { SharedMap } from "fluid-framework/legacy";
+
+// 1. Configure the client
+const client = new AzureClient({
+  connection: {
+    type: "remote",
+    tenantId: "your-tenant-id",
+    tokenProvider: new AzureFunctionTokenProvider(
+      "https://your-function.azurewebsites.net/api/GetAzureToken",
+      { id: "user-1", name: "Alice" },
+    ),
+    endpoint: "https://your-service.azure.com",
+  },
+});
+
+// 2. Define a schema
+const schema = {
+  initialObjects: {
+    sharedData: SharedMap,
+  },
+};
+
+// 3. Create a new container
+const { container, services } = await client.createContainer(schema, "2");
+sharedData = container.initialObjects.sharedData;
+sharedData.set("message", "Hello, world!");
+const containerId = await container.attach();
+
+// 4. Later — retrieve the container by ID
+const { container: existing } = await client.getContainer(containerId, schema, "2");
+console.log(existing.initialObjects.sharedData.get("message")); // "Hello, world!"
+```
+
+---
+
+## Related
+
+- [Service clients guide](/guides/service-clients)
+- [Local development](/advanced/local-development)
+- [Connecting services](/advanced/connecting-services)
+- [TinyliciousClient API reference](/api/tinylicious-client)

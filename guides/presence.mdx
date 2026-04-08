@@ -1,0 +1,393 @@
+---
+title: "Presence"
+description: "Share ephemeral, session-scoped state — such as cursor positions, selections, and typing indicators — across connected clients using the Fluid Presence API."
+---
+
+**Presence** is the Fluid Framework API for lightweight, session-scoped data sharing. Unlike DDSes, presence data is **ephemeral**: it exists only while at least one client has acquired the `Presence` interface, and disappears once all clients disconnect. No presence data is ever persisted to the Fluid service.
+
+This makes Presence ideal for:
+- Live cursor and pointer positions
+- Active selection highlights
+- User status ("typing…", "viewing")
+- Ephemeral counters or flags
+
+```bash
+npm i @fluidframework/presence
+```
+
+<Note>
+  The Presence API is currently in **beta**. Import from `@fluidframework/presence/beta` to access it.
+</Note>
+
+## Core Concepts
+
+### Sessions
+
+A session is the period of time when one or more clients are connected to a Fluid service. Session data is shared among connected clients and discarded when all clients disconnect.
+
+### Attendees
+
+Each client connecting to a session is represented as a unique and stable **`Attendee`** object. The `Attendee` identity remains the same across connection drops and reconnections — you can use it to associate presence data with a specific user across their full session lifetime.
+
+```typescript
+import type { Attendee, AttendeeStatus } from "@fluidframework/presence/beta";
+
+// Check whether an attendee is currently connected
+if (attendee.getConnectionStatus() === AttendeeStatus.Connected) {
+  // Attendee is online right now
+}
+
+// The stable ID for this attendee
+console.log(attendee.attendeeId);
+```
+
+### Workspaces
+
+Presence data is organized into **workspaces**. A workspace is identified by a unique address string. Clients that use the same address are in the same workspace and can observe each other's state.
+
+Two workspace types are available:
+
+| Type | Description |
+|---|---|
+| `StatesWorkspace` | Shares independent per-attendee values. Each attendee controls their own slice of the data. |
+| `NotificationsWorkspace` | Dedicated to fire-and-forget messaging via `NotificationsManager`. |
+
+State objects can also be mixed into a `StatesWorkspace` alongside notifications.
+
+## Setup
+
+<Steps>
+  <Step title="Get the Presence interface from a container">
+    ```typescript
+    import { getPresence } from "@fluidframework/presence/beta";
+    import type { IFluidContainer } from "fluid-framework";
+
+    function usePresence(container: IFluidContainer) {
+      const presence = getPresence(container);
+      // presence is now available for defining workspaces
+    }
+    ```
+  </Step>
+
+  <Step title="Define a workspace schema">
+    ```typescript
+    import type {
+      Latest,
+      LatestMap,
+      StatesWorkspaceSchema,
+    } from "@fluidframework/presence/beta";
+    import { StateFactory } from "@fluidframework/presence/beta";
+
+    interface PointXY { x: number; y: number }
+
+    // Type guard for runtime validation
+    function isPointXY(value: unknown): value is PointXY {
+      return (
+        typeof value === "object" &&
+        value !== null &&
+        "x" in value &&
+        "y" in value &&
+        typeof (value as PointXY).x === "number" &&
+        typeof (value as PointXY).y === "number"
+      );
+    }
+
+    function numberOrUndefined(value: unknown): number | undefined {
+      return typeof value === "number" ? value : undefined;
+    }
+
+    const PresenceSchemaV1 = {
+      // `Latest<PointXY>` — stores each attendee's most recent position
+      position: StateFactory.latest<PointXY>({
+        local: { x: 0, y: 0 },           // Default local value
+        validator: (v) => isPointXY(v) ? v : undefined,
+      }),
+      // `LatestMap<number, string>` — a per-attendee map of named counters
+      counters: StateFactory.latestMap<number, string>({
+        validator: numberOrUndefined,
+      }),
+    } as const satisfies StatesWorkspaceSchema;
+    ```
+  </Step>
+
+  <Step title="Acquire a workspace">
+    ```typescript
+    import type { Presence } from "@fluidframework/presence/beta";
+
+    function getOurWorkspace(presence: Presence) {
+      // Use a namespaced address so workspace names don't collide
+      return presence.states.getWorkspace(
+        "name:PointsAndCountersV1",
+        PresenceSchemaV1,
+      ).states;
+    }
+
+    // Usage
+    const { position, counters } = getOurWorkspace(presence);
+    ```
+  </Step>
+</Steps>
+
+## State Objects
+
+### `Latest` and `LatestRaw`
+
+`Latest` retains the most recent atomic value each attendee has shared. `LatestRaw` is the unvalidated counterpart — use it when you don't need a validator function.
+
+**Writing local state:**
+
+```typescript
+function updateMyPosition(positionTracker: Latest<PointXY>, newPosition: PointXY): void {
+  // Simple assignment broadcasts the new value to all other attendees
+  positionTracker.local = newPosition;
+}
+```
+
+**Listening for remote updates:**
+
+```typescript
+function startTrackingOthersPositions(positionTracker: Latest<PointXY>): () => void {
+  const stop = positionTracker.events.on("remoteUpdated", (update) => {
+    const pos = update.value(); // Returns PointXY | undefined (undefined if validation fails)
+    if (pos === undefined) {
+      console.warn(`Attendee ${update.attendee.attendeeId} sent invalid position data`);
+    } else {
+      console.log(`Attendee ${update.attendee.attendeeId} is now at (${pos.x}, ${pos.y})`);
+    }
+  });
+  return stop; // Call the returned function to unsubscribe
+}
+```
+
+**Reading accumulated state from all remote attendees:**
+
+```typescript
+function logOthersPositions(positionTracker: Latest<PointXY>): void {
+  for (const { attendee, value } of positionTracker.getRemotes()) {
+    const validated = value(); // Invoke .value() to get the validated result
+    const position =
+      validated === undefined ? "<invalid>" : `(${validated.x}, ${validated.y})`;
+    console.log(`${attendee.attendeeId}: ${position} [${attendee.getConnectionStatus()}]`);
+  }
+}
+```
+
+### `LatestMap` and `LatestMapRaw`
+
+`LatestMap` stores a per-attendee `Map`-like structure of keyed values. Only `string | number` keys are supported.
+
+**Writing map entries:**
+
+```typescript
+function updateCounter(
+  counterTracker: LatestMap<number, string>,
+  counterName: string,
+  value: number,
+): void {
+  counterTracker.local.set(counterName, value);
+}
+```
+
+**Listening for fine-grained remote changes:**
+
+```typescript
+function startTrackingOthersCounters(
+  counterTracker: LatestMap<number, string>,
+): () => void {
+  const stopUpdated = counterTracker.events.on("remoteItemUpdated", (update) => {
+    console.log(
+      `Attendee ${update.attendee.attendeeId} set counter "${update.key}" to ${update.value}`,
+    );
+  });
+
+  const stopRemoved = counterTracker.events.on("remoteItemRemoved", (update) => {
+    console.log(
+      `Attendee ${update.attendee.attendeeId} removed counter "${update.key}"`,
+    );
+  });
+
+  return () => { stopUpdated(); stopRemoved(); };
+}
+```
+
+**Enumerating all remote attendees' maps:**
+
+```typescript
+import { AttendeeStatus } from "@fluidframework/presence/beta";
+
+function logOthersCounters(counterTracker: LatestMap<number, string>): void {
+  for (const { attendee, items } of counterTracker.getRemotes()) {
+    if (attendee.getConnectionStatus() !== AttendeeStatus.Connected) continue;
+
+    for (const [counterName, state] of items.entries()) {
+      const value = state.value();
+      if (value !== undefined) {
+        console.log(`  ${attendee.attendeeId} — ${counterName}: ${value}`);
+      }
+    }
+  }
+}
+```
+
+### State Object API Summary
+
+| API | Description |
+|---|---|
+| `.local` | Read or write the local attendee's current value |
+| `.events.on("remoteUpdated", cb)` | Subscribe to changes from any remote attendee |
+| `.events.on("remoteItemUpdated", cb)` | (`LatestMap` only) Fine-grained per-key update |
+| `.events.on("remoteItemRemoved", cb)` | (`LatestMap` only) Key deletion event |
+| `.getRemotes()` | Iterate over all remote attendees and their values |
+| `.controls.allowableUpdateLatencyMs` | Override the throttle latency for this state object |
+
+## NotificationsManager
+
+`NotificationsManager` enables fire-and-forget messaging between attendees. Unlike state objects, notifications are not retained — they are events that are sent and received with no persistent value.
+
+```typescript
+import { Notifications } from "@fluidframework/presence/beta";
+
+const notifSchema = {
+  chat: Notifications<{ message: string }>(),
+} as const;
+
+const workspace = presence.notifications.getWorkspace(
+  "app:chatNotifications",
+  notifSchema,
+);
+
+// Send a notification to all other attendees
+workspace.notifications.chat.broadcast({ message: "Hello, everyone!" });
+
+// Listen for incoming notifications
+workspace.notifications.chat.events.on("received", ({ attendee, payload }) => {
+  console.log(`${attendee.attendeeId}: ${payload.message}`);
+});
+```
+
+## Runtime Data Validation
+
+The Presence API supports validator functions to verify that data received from other clients matches the expected type. This is especially important in mixed-version sessions where clients may have different schema expectations.
+
+A validator function has the signature:
+
+```typescript
+function validator(value: unknown): ExpectedType | undefined
+```
+
+When a validator returns `undefined`, the `.value()` call on that state entry also returns `undefined`. The result is cached after the first call.
+
+<Note>
+  When a validator is provided, access state values via `.value()` (a function call) instead of `.value` (a property). This is reflected in the TypeScript types.
+</Note>
+
+### Using TypeBox for validation
+
+```typescript
+import { type Static, Type } from "@sinclair/typebox";
+import { TypeCompiler } from "@sinclair/typebox/compiler";
+import { StateFactory } from "@fluidframework/presence/beta";
+
+const PointXY = Type.Object({
+  x: Type.Number(),
+  y: Type.Number(),
+});
+type PointXY = Static<typeof PointXY>;
+
+const checkPointXY = TypeCompiler.Compile(PointXY);
+
+const schema = {
+  position: StateFactory.latest({
+    local: { x: 0, y: 0 },
+    validator: (v): PointXY | undefined =>
+      checkPointXY.Check(v) ? (v as PointXY) : undefined,
+  }),
+} as const;
+```
+
+## Throttling and Grouping
+
+Presence updates are grouped and throttled to avoid flooding the network. The default maximum delay before a local update is broadcast is **60 milliseconds**.
+
+You can tune this behavior using `allowableUpdateLatencyMs`:
+
+```typescript
+const stateWorkspace = presence.states.getWorkspace(
+  "app:v1states",
+  {
+    // This state sends updates within 100ms
+    position: StateFactory.latest({
+      local: { x: 0, y: 0 },
+      settings: { allowableUpdateLatencyMs: 100 },
+    }),
+    // This state uses the workspace default (200ms, configured below)
+    count: StateFactory.latest({ local: { num: 0 } }),
+  },
+  // Workspace-wide default: 200ms (overrides the global 60ms default)
+  { allowableUpdateLatencyMs: 200 },
+);
+
+// Temporarily send count updates immediately
+const countState = stateWorkspace.states.count;
+countState.controls.allowableUpdateLatencyMs = 0;
+countState.local = { num: 5000 };
+
+// Reset to workspace default
+countState.controls.allowableUpdateLatencyMs = undefined;
+```
+
+<Note>
+  Notifications are never queued — they always have an effective `allowableUpdateLatencyMs` of 0. However, they may be batched with other updates that are already queued.
+</Note>
+
+## Versioning and Compatibility
+
+Presence schemas are matched by workspace address and state name. If two clients use the same address and name but different types, their updates will be incompatible.
+
+```typescript
+// ❌ Incompatible — same address + name, different value type
+presence.states.getWorkspace("app:v1", { myState: StateFactory.latest({ local: { x: 0 } }) });
+presence.states.getWorkspace("app:v1", { myState: StateFactory.latest({ local: { x: "text" } }) });
+
+// ✅ Compatible — different names avoid collision
+presence.states.getWorkspace("app:v1", { myStateV2: StateFactory.latest({ local: { x: true } }) });
+```
+
+When making breaking type changes, always change the workspace address or state name to avoid silent incompatibilities between client versions.
+
+## Known Limitations
+
+<Warning>
+  Be aware of the following limitations before using Presence in production.
+</Warning>
+
+<Accordion title="Signal-based transport (not ops)">
+  The current implementation uses Fluid Framework's **signal** infrastructure instead of ops. Signals are lower-overhead but offer weaker delivery guarantees than ops. In particular, signals may be lost during reconnection periods. The Presence API attempts to mitigate this, but clients are not guaranteed to arrive at eventual consistency for all updates.
+
+  [Report Presence States issues on GitHub](https://github.com/microsoft/FluidFramework/issues?q=is%3Aissue+%22Presence%3A+States%3A%22)
+</Accordion>
+
+<Accordion title="Unreliable notifications">
+  Notifications have no built-in acknowledgement and no retained state. They are fundamentally best-effort. Before sending a notification, always check that the connection is active to minimize loss.
+
+  The `unicast` API on `NotificationsManager` currently broadcasts to all attendees regardless — true unicast is not yet implemented.
+</Accordion>
+
+<Accordion title="Data size limitations">
+  Only plain JSON-serializable data is supported (`JSON.parse(JSON.stringify(x))` must yield a deeply equal result). Large payloads (such as binary data or large images) may exceed system capacity. Share a URL to large assets rather than the assets themselves.
+</Accordion>
+
+<Accordion title="Type inference in Notifications (alpha)">
+  The `NotificationsManager` type inference does not always work correctly even with a fully specified `initialSubscriptions` value. The schema type may need to be specified explicitly in some cases.
+</Accordion>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Containers" icon="box" href="/guides/containers">
+    Learn how containers host the Presence session
+  </Card>
+  <Card title="Presence API Reference" icon="brackets-curly" href="/api/presence">
+    Full API reference for @fluidframework/presence
+  </Card>
+</CardGroup>

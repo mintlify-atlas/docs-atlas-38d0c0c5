@@ -1,0 +1,564 @@
+---
+title: "@fluidframework/presence"
+description: "API reference for the presence package — track connected attendees and share ephemeral per-client state in real time."
+---
+
+The `@fluidframework/presence` package provides lightweight, ephemeral state sharing between clients connected to the same Fluid container. Unlike SharedTree, presence state is not persisted — it exists only as long as connected clients broadcast it.
+
+<Warning>
+All presence APIs are currently **beta**. They may change between minor versions without a deprecation period. Do not use them in production without pinning your dependency version.
+</Warning>
+
+## Installation
+
+```bash
+npm install @fluidframework/presence
+```
+
+## Import paths
+
+```typescript
+import { getPresence } from "@fluidframework/presence/beta";
+import type {
+  Presence,
+  Attendee,
+  AttendeeStatus,
+  StatesWorkspaceSchema,
+  Latest,
+  LatestMap,
+  StateMap,
+} from "@fluidframework/presence/beta";
+import { StateFactory, Notifications } from "@fluidframework/presence/beta";
+```
+
+<Note>
+The package's public stable surface (`@fluidframework/presence`) is currently empty. All useful exports are under the `/beta` entry point.
+</Note>
+
+---
+
+## Quick example
+
+```typescript
+import { getPresence, StateFactory } from "@fluidframework/presence/beta";
+
+// Get a Presence instance from an attached container
+const presence = getPresence(container);
+
+// Define a workspace with a cursor position state
+const workspace = presence.states.getWorkspace("app:cursors", {
+  cursor: StateFactory.latest({ local: { x: 0, y: 0 } }),
+});
+
+// Update local state — automatically broadcast to all other clients
+workspace.states.cursor.local = { x: 100, y: 200 };
+
+// Read remote clients' states
+for (const { attendee, value } of workspace.states.cursor.getRemotes()) {
+  console.log(attendee.attendeeId, value());
+}
+
+// React to remote updates
+workspace.states.cursor.events.on("remoteUpdated", ({ attendee, value }) => {
+  console.log("Remote cursor:", attendee.attendeeId, value());
+});
+```
+
+---
+
+## `getPresence(container)`
+
+Returns a `Presence` instance bound to an attached `IFluidContainer`.
+
+```typescript
+const getPresence: (fluidContainer: IFluidContainer) => Presence;
+```
+
+<ParamField path="fluidContainer" type="IFluidContainer" required>
+  An attached Fluid container. The container must be in the `Attached` state before calling this function.
+</ParamField>
+
+<Warning>
+Known limitation: presence signals use an unreliable transport (Fluid signals). Under high load or poor network conditions, updates may be lost. Do not use presence for data that must be delivered reliably.
+</Warning>
+
+---
+
+## `Presence` interface
+
+The root object for all presence functionality.
+
+```typescript
+interface Presence {
+  readonly attendees: { ... };
+  readonly states: { ... };
+  readonly events: Listenable<PresenceEvents>;
+}
+```
+
+### `presence.attendees`
+
+Provides access to all clients connected to the same session.
+
+<ResponseField name="presence.attendees.getAttendees()" type="ReadonlySet<Attendee>">
+  Returns all known attendees, including disconnected ones that have not yet been cleaned up.
+</ResponseField>
+
+<ResponseField name="presence.attendees.getAttendee(clientId)" type="Attendee">
+  Returns the `Attendee` for a given connection ID or `AttendeeId`.
+</ResponseField>
+
+<ResponseField name="presence.attendees.getMyself()" type="Attendee">
+  Returns the `Attendee` representing the local client.
+</ResponseField>
+
+<ResponseField name="presence.attendees.events" type="Listenable<AttendeesEvents>">
+  Event emitter for attendee lifecycle events.
+
+  | Event | Payload | Fires when |
+  |---|---|---|
+  | `attendeeConnected` | `(attendee: Attendee)` | A new client joins or reconnects. |
+  | `attendeeDisconnected` | `(attendee: Attendee)` | A client disconnects. |
+
+  ```typescript
+  presence.attendees.events.on("attendeeConnected", (attendee) => {
+    console.log("Joined:", attendee.attendeeId);
+  });
+  ```
+</ResponseField>
+
+---
+
+### `presence.states`
+
+Creates or retrieves state workspaces.
+
+<ResponseField name="presence.states.getWorkspace(address, schema, controls?)" type="StatesWorkspace<TSchema>">
+  Returns a `StatesWorkspace` for the given address, creating it if it does not yet exist. The same address always returns the same workspace.
+
+  ```typescript
+  const workspace = presence.states.getWorkspace("myapp:ui", {
+    cursor: StateFactory.latest({ local: { x: 0, y: 0 } }),
+    selection: StateFactory.latestMap(),
+  });
+  ```
+
+  <Expandable title="parameters">
+    <ParamField path="workspaceAddress" type="WorkspaceAddress" required>
+      A string in the format `"namespace:name"` (e.g. `"myapp:cursors"`). Must contain exactly one colon.
+    </ParamField>
+    <ParamField path="requestedStates" type="StatesWorkspaceSchema" required>
+      An object mapping state names to factory configurations returned by `StateFactory.latest(...)` or `StateFactory.latestMap(...)`.
+    </ParamField>
+    <ParamField path="controls" type="BroadcastControlSettings">
+      Optional broadcast controls for the workspace. See `BroadcastControlSettings`.
+    </ParamField>
+  </Expandable>
+</ResponseField>
+
+---
+
+### `presence.events`
+
+<ResponseField name="presence.events" type="Listenable<PresenceEvents>">
+  Top-level presence events.
+
+  | Event | Payload | Fires when |
+  |---|---|---|
+  | `workspaceActivated` | `(address, type)` | A workspace is first used by any client in the session. `type` is `"States"`, `"Notifications"`, or `"Unknown"`. |
+</ResponseField>
+
+---
+
+## `Attendee` interface
+
+Represents a single connected (or recently disconnected) client.
+
+```typescript
+interface Attendee {
+  readonly attendeeId: AttendeeId;
+  getConnectionId(): ClientConnectionId;
+  getConnectionStatus(): AttendeeStatus;
+}
+```
+
+<ResponseField name="attendeeId" type="AttendeeId">
+  A stable, session-scoped identifier for this client. Remains consistent across reconnections within the same session.
+</ResponseField>
+
+<ResponseField name="getConnectionId()" type="ClientConnectionId">
+  Returns the current underlying connection ID (a string). This may change on reconnection.
+</ResponseField>
+
+<ResponseField name="getConnectionStatus()" type="AttendeeStatus">
+  Returns `AttendeeStatus.Connected` or `AttendeeStatus.Disconnected`.
+
+  ```typescript
+  import { AttendeeStatus } from "@fluidframework/presence/beta";
+
+  if (attendee.getConnectionStatus() === AttendeeStatus.Connected) {
+    // attendee is online
+  }
+  ```
+</ResponseField>
+
+---
+
+## `StatesWorkspace<TSchema>`
+
+A workspace holds a collection of named state objects. Returned by `presence.states.getWorkspace(...)`.
+
+```typescript
+interface StatesWorkspace<TSchema> {
+  readonly states: StatesWorkspaceEntries<TSchema>;
+  readonly controls: BroadcastControls;
+  readonly presence: Presence;
+  add(key, configuration): void;
+}
+```
+
+<ResponseField name="states" type="StatesWorkspaceEntries<TSchema>">
+  An object whose keys match the schema passed to `getWorkspace`. Each value is the resolved state manager (`Latest<T>`, `LatestMap<T, K>`, or `NotificationsManager<T>`).
+
+  ```typescript
+  const cursor = workspace.states.cursor; // Latest<{ x: number; y: number }>
+  ```
+</ResponseField>
+
+<ResponseField name="add(key, configuration)" type="void">
+  Dynamically adds a new state to the workspace after creation. Use when the schema is not known at workspace creation time.
+
+  ```typescript
+  workspace.add("tooltip", StateFactory.latest({ local: { visible: false } }));
+  ```
+</ResponseField>
+
+<ResponseField name="controls" type="BroadcastControls">
+  Workspace-level broadcast controls. Individual states can override these.
+</ResponseField>
+
+---
+
+## `StateFactory`
+
+Factory object with methods to create state configuration objects for use in workspace schemas.
+
+```typescript
+const StateFactory: {
+  readonly latest: LatestFactory;
+  readonly latestMap: LatestMapFactory;
+};
+```
+
+### `StateFactory.latest(config)`
+
+Creates a `Latest<T>` state configuration. Every participant client is expected to broadcast a single value of type `T`.
+
+```typescript
+StateFactory.latest({ local: initialValue })
+StateFactory.latest({ local: initialValue, validator: myValidator })
+```
+
+<ParamField path="local" type="JsonSerializable<T>" required>
+  The initial local value. The factory takes ownership of this value — deep clone it first if needed.
+</ParamField>
+
+<ParamField path="validator" type="StateSchemaValidator<T>">
+  An optional validator function `(unknown) => JsonDeserialized<T> | undefined`. When provided, remote values are validated before being exposed. Supplying a validator produces a `Latest<T>` (with proxied access); omitting it produces a `LatestRaw<T>` (with direct value access).
+</ParamField>
+
+<ParamField path="settings" type="BroadcastControlSettings">
+  Optional per-state broadcast controls.
+  <Expandable title="properties">
+    <ResponseField name="allowableUpdateLatencyMs" type="number | undefined">
+      Maximum allowed delay in milliseconds before broadcasting a local update. Higher values reduce network traffic at the cost of freshness. `undefined` means send immediately.
+    </ResponseField>
+  </Expandable>
+</ParamField>
+
+---
+
+### `StateFactory.latestMap(config?)`
+
+Creates a `LatestMap<V, K>` state configuration. Each client maintains a map from keys to values, and remote maps are exposed as `ReadonlyMap<K, V>`.
+
+```typescript
+StateFactory.latestMap()
+StateFactory.latestMap({ local: { key1: value1 } })
+StateFactory.latestMap({ local: ..., validator: myValidator, keyValidator: myKeyValidator })
+```
+
+<ParamField path="local" type="Partial<Record<K, JsonSerializable<V>>>">
+  Optional initial local map entries.
+</ParamField>
+
+<ParamField path="validator" type="StateSchemaValidator<V>">
+  Optional value validator. Supplying this produces a `LatestMap<V, K>` (proxied); omitting produces `LatestMapRaw<V, K>`.
+</ParamField>
+
+<ParamField path="keyValidator" type="KeySchemaValidator<K>">
+  Optional key validator function `(string) => key is K`. Useful for restricting which keys are accepted from remote clients.
+</ParamField>
+
+---
+
+## `Latest<T>` state object
+
+Holds a single value of type `T` per client. Access is provided for the local client's value and all remote clients' values.
+
+### Properties
+
+<ResponseField name="local" type="DeepReadonly<JsonDeserialized<T>>">
+  Get the local value. The value is deeply read-only when accessed through the getter.
+
+  ```typescript
+  console.log(cursorState.local.x);
+  ```
+</ResponseField>
+
+Setting `local` broadcasts the new value to all other clients:
+
+```typescript
+cursorState.local = { x: 100, y: 200 };
+```
+
+<ResponseField name="events" type="Listenable<LatestEvents<T>>">
+  Events for local and remote value changes.
+
+  | Event | Payload | Fires when |
+  |---|---|---|
+  | `remoteUpdated` | `LatestClientData<T>` | A remote client's value changed. |
+  | `localUpdated` | `{ value }` | The local value was set. |
+
+  ```typescript
+  cursorState.events.on("remoteUpdated", ({ attendee, value }) => {
+    const pos = value(); // returns DeepReadonly position
+    renderCursor(attendee.attendeeId, pos.x, pos.y);
+  });
+  ```
+</ResponseField>
+
+<ResponseField name="controls" type="BroadcastControls">
+  Per-state broadcast controls. Adjust `allowableUpdateLatencyMs` to throttle updates.
+
+  ```typescript
+  cursorState.controls.allowableUpdateLatencyMs = 100; // max 100ms delay
+  ```
+</ResponseField>
+
+<ResponseField name="presence" type="Presence">
+  Reference to the containing `Presence` instance.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="getRemotes()" type="IterableIterator<LatestClientData<T>>">
+  Iterates over `{ attendee, value, metadata }` tuples for every remote client that has provided a value.
+
+  ```typescript
+  for (const { attendee, value } of cursorState.getRemotes()) {
+    renderCursor(attendee.attendeeId, value().x, value().y);
+  }
+  ```
+</ResponseField>
+
+<ResponseField name="getRemote(attendee)" type="LatestData<T>">
+  Returns the latest data for a specific attendee.
+</ResponseField>
+
+<ResponseField name="getStateAttendees()" type="Attendee[]">
+  Returns all attendees that have provided a value for this state.
+</ResponseField>
+
+---
+
+## `LatestMap<V, K>` state object
+
+Each client maintains a map from keys of type `K` (a string subtype) to values of type `V`. Useful for tracking per-item state such as selections or per-element annotations.
+
+### Properties
+
+<ResponseField name="local" type="StateMap<K, V>">
+  The local client's map. Implements `Map`-like methods. Mutations are automatically broadcast.
+
+  ```typescript
+  selectionState.local.set("item-42", { selected: true });
+  selectionState.local.delete("item-99");
+  ```
+
+  <Expandable title="StateMap methods">
+    <ResponseField name="set(key, value)" type="this">
+      Sets a key-value pair and broadcasts the update.
+    </ResponseField>
+    <ResponseField name="delete(key)" type="boolean">
+      Removes a key and broadcasts the removal.
+    </ResponseField>
+    <ResponseField name="get(key)" type="DeepReadonly<JsonDeserialized<V>> | undefined">
+      Returns the current value for a key.
+    </ResponseField>
+    <ResponseField name="has(key)" type="boolean">
+      Returns `true` if the key exists.
+    </ResponseField>
+    <ResponseField name="keys()" type="IterableIterator<K>">
+      Iterates over all local keys.
+    </ResponseField>
+    <ResponseField name="clear()" type="void">
+      Removes all entries.
+    </ResponseField>
+    <ResponseField name="size" type="number">
+      Number of entries.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="events" type="Listenable<LatestMapEvents<V, K>>">
+  Events for map changes.
+
+  | Event | Payload | Fires when |
+  |---|---|---|
+  | `remoteItemUpdated` | `LatestMapItemUpdatedClientData<V, K>` | A remote client updated a key. |
+  | `remoteItemRemoved` | `LatestMapItemRemovedClientData<K>` | A remote client removed a key. |
+  | `remoteUpdated` | `LatestMapClientData<V, K>` | Any remote update (batched). |
+  | `localItemUpdated` | `{ key, value }` | Local key was set. |
+  | `localItemRemoved` | `{ key }` | Local key was removed. |
+
+  ```typescript
+  selectionState.events.on("remoteItemUpdated", ({ attendee, key, value }) => {
+    updateHighlight(attendee.attendeeId, key, value());
+  });
+
+  selectionState.events.on("remoteItemRemoved", ({ attendee, key }) => {
+    clearHighlight(attendee.attendeeId, key);
+  });
+  ```
+</ResponseField>
+
+### Methods
+
+<ResponseField name="getRemotes()" type="IterableIterator<LatestMapClientData<V, K>>">
+  Iterates over `{ attendee, items }` tuples where `items` is a `ReadonlyMap<K, LatestData<V>>`.
+
+  ```typescript
+  for (const { attendee, items } of selectionState.getRemotes()) {
+    for (const [key, data] of items) {
+      updateHighlight(attendee.attendeeId, key, data.value());
+    }
+  }
+  ```
+</ResponseField>
+
+<ResponseField name="getRemote(attendee)" type="ReadonlyMap<K, LatestData<V>>">
+  Returns the map for a specific attendee.
+</ResponseField>
+
+---
+
+## `NotificationsManager<TSchema>`
+
+Provides fire-and-forget notification sending and receiving between clients. Notifications are not stored — clients that are not connected when a notification is sent will not receive it.
+
+<Warning>
+`unicast` does not currently send to a single client only — it broadcasts to all clients. The receiving clients are expected to filter by the target attendee if needed. This is a known limitation and will be addressed in a future release.
+</Warning>
+
+### Creating a NotificationsManager
+
+Use the `Notifications` factory function and register it in a workspace:
+
+```typescript
+import { Notifications } from "@fluidframework/presence/beta";
+
+const workspace = presence.states.getWorkspace("app:notifications", {
+  alert: Notifications({
+    ping: (message: string) => {},
+    highlight: (itemId: string, color: string) => {},
+  }),
+});
+
+const alertManager = workspace.states.alert;
+```
+
+### Methods
+
+<ResponseField name="emit.broadcast(eventName, ...args)" type="void">
+  Sends a notification to all connected clients.
+
+  ```typescript
+  alertManager.emit.broadcast("ping", "Hello everyone!");
+  ```
+</ResponseField>
+
+<ResponseField name="emit.unicast(notificationName, targetAttendee, ...args)" type="void">
+  Intended to send a notification to a single attendee. Currently broadcasts to all clients due to transport limitations.
+
+  ```typescript
+  alertManager.emit.unicast("ping", targetAttendee, "Hello!");
+  ```
+</ResponseField>
+
+<ResponseField name="notifications.on(eventName, handler)" type="Off">
+  Subscribes to incoming notifications. The handler receives `(sender: Attendee, ...args)`.
+
+  ```typescript
+  alertManager.notifications.on("ping", (sender, message) => {
+    showToast(`${sender.attendeeId}: ${message}`);
+  });
+  ```
+</ResponseField>
+
+<ResponseField name="events" type="Listenable<NotificationsManagerEvents>">
+  `unattendedNotification` fires when a notification is received but no subscribers are registered for it.
+</ResponseField>
+
+---
+
+## `BroadcastControls` and `BroadcastControlSettings`
+
+Control the rate at which updates are sent to other clients.
+
+```typescript
+interface BroadcastControlSettings {
+  allowableUpdateLatencyMs?: number;
+}
+
+interface BroadcastControls {
+  allowableUpdateLatencyMs: number | undefined;
+}
+```
+
+<ParamField path="allowableUpdateLatencyMs" type="number | undefined">
+  The maximum number of milliseconds to delay broadcasting a local update. Set to `undefined` (default) to send immediately. Increasing this value batches updates and reduces network overhead at the cost of freshness. Useful for high-frequency state like cursor positions.
+
+  ```typescript
+  // Allow up to 50ms delay for cursor broadcasts
+  cursorState.controls.allowableUpdateLatencyMs = 50;
+  ```
+</ParamField>
+
+---
+
+## Type reference
+
+| Type | Description |
+|---|---|
+| `Presence` | Root presence object returned by `getPresence`. |
+| `Attendee` | A connected (or recently disconnected) client. |
+| `AttendeeId` | Stable session-scoped ID for an attendee. |
+| `AttendeeStatus` | `"Connected"` or `"Disconnected"`. |
+| `Latest<T>` | Single-value state per client. |
+| `LatestRaw<T>` | `Latest<T>` without schema validation (raw access). |
+| `LatestMap<V, K>` | Map-valued state per client. |
+| `LatestMapRaw<V, K>` | `LatestMap<V, K>` without schema validation. |
+| `StateMap<K, V>` | The local client's mutable map for a `LatestMap` state. |
+| `StatesWorkspace<TSchema>` | Container for named state objects. |
+| `StatesWorkspaceSchema` | Type of the schema object passed to `getWorkspace`. |
+| `NotificationsManager<T>` | Sends and receives ephemeral notifications. |
+| `WorkspaceAddress` | `"namespace:name"` string format. |
+
+---
+
+## Related pages
+
+- [fluid-framework API reference](/api/fluid-framework) — container and DDS types
+- [Presence guide](/guides/presence) — practical guide with examples
+- [API support levels](/advanced/api-support-levels) — understanding beta vs stable

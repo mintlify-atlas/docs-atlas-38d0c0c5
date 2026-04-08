@@ -1,0 +1,282 @@
+---
+title: "Containers"
+description: "Understand the Fluid container — the fundamental unit of collaboration — and learn how to create, attach, and retrieve containers in your application."
+---
+
+A **Fluid container** is the primary unit of collaboration in Fluid Framework. Every collaborative session is backed by a container, which holds one or more Distributed Data Structures (DDSes) or Data Objects and keeps their state synchronized across all connected clients.
+
+<CardGroup cols={2}>
+  <Card title="Data Structures" icon="database" href="/data-structures/overview">
+    Learn about the DDSes you can store inside a container
+  </Card>
+  <Card title="Service Clients" icon="server" href="/guides/service-clients">
+    Connect containers to a Fluid service
+  </Card>
+</CardGroup>
+
+## What is a Container?
+
+A container is the collaborative boundary. It defines:
+
+- **Which objects exist** — via `initialObjects` declared in its schema
+- **Which object types can be created dynamically** — via `dynamicObjectTypes`
+- **The live session** — all clients connected to the same container ID share the same real-time state
+
+Containers are created and identified by unique string IDs. Your application is responsible for storing and routing these IDs (for example, in a URL or database).
+
+## Defining a Container Schema
+
+Before creating or loading a container you must define a `ContainerSchema`. The schema declares the initial collaborative objects that will be available as soon as the container loads, and optionally the additional object types that can be created dynamically at runtime.
+
+```typescript
+import { ContainerSchema } from "fluid-framework";
+import { SharedMap } from "fluid-framework/legacy";
+import { SharedString } from "fluid-framework/legacy";
+
+const schema = {
+  initialObjects: {
+    // Key "map1" will always be a SharedMap
+    map1: SharedMap,
+    // Key "text1" will always be a SharedString
+    text1: SharedString,
+  },
+  // Additional types that can be created dynamically later
+  dynamicObjectTypes: [SharedMap, SharedString],
+} satisfies ContainerSchema;
+```
+
+### `ContainerSchema` properties
+
+| Property | Required | Description |
+|---|---|---|
+| `initialObjects` | Yes | A record of named objects created when the container is first created. Keys become the property names on `container.initialObjects`. |
+| `dynamicObjectTypes` | No | An array of object types that can be instantiated at runtime via `container.create(Type)`. Types listed in `initialObjects` do **not** need to be repeated here, but it is recommended for clarity. |
+
+<Note>
+  `initialObjects` are loaded eagerly into memory when the container loads. Dynamic objects are loaded on-demand via their handles, which optimizes memory use for containers with large amounts of data.
+</Note>
+
+## The `IFluidContainer` Interface
+
+Once you have a container (from `createContainer` or `getContainer`), you interact with it through the `IFluidContainer` interface.
+
+```typescript
+interface IFluidContainer<TContainerSchema extends ContainerSchema = ContainerSchema> {
+  // State
+  readonly connectionState: ConnectionState;
+  readonly attachState: AttachState;
+  readonly isDirty: boolean;
+  readonly disposed: boolean;
+
+  // Data access
+  readonly initialObjects: InitialObjects<TContainerSchema>;
+
+  // Lifecycle
+  attach(props?: ContainerAttachProps): Promise<string>;
+  connect(): void;
+  disconnect(): void;
+  create<T extends IFluidLoadable>(objectClass: SharedObjectKind<T>): Promise<T>;
+  dispose(): void;
+}
+```
+
+### Key properties
+
+**`connectionState`** — The current connection state to the Fluid delta service. Values come from the `ConnectionState` enum:
+
+| Value | Meaning |
+|---|---|
+| `ConnectionState.Disconnected` | Not connected to the service |
+| `ConnectionState.EstablishingConnection` | Attempting to connect |
+| `ConnectionState.CatchingUp` | Connected, but still replaying missed ops |
+| `ConnectionState.Connected` | Fully connected and up to date |
+
+**`attachState`** — Whether the container has been persisted to the service. Values come from the `AttachState` enum:
+
+| Value | Meaning |
+|---|---|
+| `AttachState.Detached` | New container, not yet uploaded to the service |
+| `AttachState.Attaching` | Upload in progress |
+| `AttachState.Attached` | Persisted and reachable by its ID |
+
+**`isDirty`** — `true` if the container has local changes that have not yet been acknowledged by the service. Always check this flag before closing a container or navigating away from the page — closing a dirty container risks losing unacknowledged operations.
+
+**`initialObjects`** — The typed map of collaborative objects defined in the schema. Fully loaded and ready to use immediately after the container is retrieved.
+
+## Container Lifecycle
+
+There are two distinct flows depending on whether you are creating a new container or loading an existing one.
+
+### Creating a New Container
+
+Calling `createContainer()` on a service client returns a **detached** container. The container exists only in local memory at this point — it has not been uploaded to the service and does not yet have an ID.
+
+After optionally setting initial state on the `initialObjects`, call `attach()` to upload the container and receive its permanent ID.
+
+```typescript
+import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+import { ContainerSchema } from "fluid-framework";
+import { SharedMap } from "fluid-framework/legacy";
+
+const client = new TinyliciousClient();
+
+const schema = {
+  initialObjects: { map: SharedMap },
+} satisfies ContainerSchema;
+
+// 1. Create a detached container
+const { container } = await client.createContainer(schema, "2");
+
+// 2. Optionally set initial state before attaching
+container.initialObjects.map.set("greeting", "hello");
+
+// 3. Attach — uploads to the service and returns the container ID
+const containerId = await container.attach();
+
+// 4. Store the ID so other clients can load this container
+console.log("Container ID:", containerId);
+```
+
+<Steps>
+  <Step title="Call createContainer()">
+    Pass your `ContainerSchema` and the compatibility mode string `"2"` (for 2.x-only clients). You receive a detached `IFluidContainer` and a `services` object.
+  </Step>
+  <Step title="Set initial state (optional)">
+    While the container is detached you can write to `initialObjects`. This is the right time to seed any default values, because these writes happen locally without any network round-trip.
+  </Step>
+  <Step title="Call attach()">
+    `attach()` uploads the container to the service and resolves with the container's permanent string ID. Save this ID — it is how other clients will load the container.
+  </Step>
+  <Step title="Share the ID">
+    Distribute the container ID to other clients (for example, via URL hash, a database, or a lobby mechanism).
+  </Step>
+</Steps>
+
+### Loading an Existing Container
+
+Pass the previously saved ID to `getContainer()`. The returned container is already attached and connected.
+
+```typescript
+import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+import { ContainerSchema } from "fluid-framework";
+import { SharedMap } from "fluid-framework/legacy";
+
+const client = new TinyliciousClient();
+
+const schema = {
+  initialObjects: { map: SharedMap },
+} satisfies ContainerSchema;
+
+// The ID was previously returned by container.attach()
+const containerId = "abc123";
+
+const { container } = await client.getContainer(containerId, schema, "2");
+
+// initialObjects are immediately available
+const value = container.initialObjects.map.get("greeting");
+console.log(value); // "hello"
+```
+
+<Warning>
+  The schema passed to `getContainer()` must match the schema used when the container was originally created. Mismatches will result in runtime errors or undefined behavior.
+</Warning>
+
+## Handling Connection State Changes
+
+The container emits events you can listen to in order to react to connectivity changes.
+
+```typescript
+// Listen for connection and disconnection events
+container.on("connected", () => {
+  console.log("Container connected. ConnectionState:", container.connectionState);
+});
+
+container.on("disconnected", () => {
+  console.log("Container disconnected. Will attempt to reconnect automatically.");
+});
+
+// Track dirty / saved state to warn users about unsaved changes
+container.on("dirty", () => {
+  showUnsavedIndicator();
+});
+
+container.on("saved", () => {
+  hideUnsavedIndicator();
+});
+
+// Handle permanent closure
+container.on("disposed", (error) => {
+  if (error) {
+    console.error("Container closed with error:", error);
+  }
+});
+```
+
+### Available container events
+
+| Event | Description |
+|---|---|
+| `"connected"` | The container successfully connected to the delta service |
+| `"disconnected"` | The container lost its connection to the delta service |
+| `"dirty"` | A local change has not yet been acknowledged by the service |
+| `"saved"` | All local changes have been acknowledged |
+| `"disposed"` | The container was closed (optionally with an error) |
+
+## Using Dynamic Objects
+
+Dynamic objects let you create new collaborative objects at runtime, beyond the fixed set declared in `initialObjects`.
+
+```typescript
+import { SharedMap, SharedString } from "fluid-framework/legacy";
+
+const schema = {
+  initialObjects: {
+    directory: SharedMap, // stores handles to dynamic objects
+  },
+  dynamicObjectTypes: [SharedString],
+} satisfies ContainerSchema;
+
+const { container } = await client.getContainer(containerId, schema, "2");
+const { directory } = container.initialObjects;
+
+// Create a new SharedString dynamically
+const note = await container.create(SharedString);
+note.insertText(0, "My collaborative note");
+
+// Store the handle so other clients can access it
+directory.set("note-1", note.handle);
+
+// --- On another client ---
+// Retrieve the handle and resolve it
+const handle = directory.get("note-1");
+const remoteNote = await handle.get();
+console.log(remoteNote.getText()); // "My collaborative note"
+```
+
+<Tip>
+  Always store a **handle** (not the object itself) when placing a dynamic object into a DDS. Handles are the serializable references that Fluid uses to locate and load the object on demand across clients.
+</Tip>
+
+## Disposing a Container
+
+Call `dispose()` when you are done with a container. This permanently disables the container instance and stops all local event listeners. It does not affect the persisted data on the service — other clients continue to work normally.
+
+```typescript
+// Check for unsaved changes before disposing
+if (container.isDirty) {
+  await new Promise<void>((resolve) => container.once("saved", resolve));
+}
+
+container.dispose();
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Data Objects" icon="cubes" href="/guides/data-objects">
+    Build reusable, encapsulated collaborative components
+  </Card>
+  <Card title="Presence" icon="users" href="/guides/presence">
+    Add ephemeral session awareness to your container
+  </Card>
+</CardGroup>

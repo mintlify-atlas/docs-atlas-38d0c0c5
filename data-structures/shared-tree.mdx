@@ -1,0 +1,400 @@
+---
+title: "SharedTree"
+description: "SharedTree is the recommended DDS for new Fluid Framework applications. It provides strongly typed, hierarchical, JSON-like collaborative data with schema, transactions, and automatic merge resolution."
+---
+
+`SharedTree` is the primary Distributed Data Structure (DDS) for new Fluid Framework applications. It stores hierarchical, strongly typed data — similar to a JSON tree — and automatically merges concurrent edits from multiple clients. You define the shape of your data with a **schema** using `SchemaFactory`, then read and write through a **TreeView** that looks and feels like a plain JavaScript object graph.
+
+## Setup
+
+<Steps>
+  <Step title="Install fluid-framework">
+    SharedTree is included in the main `fluid-framework` package. No separate install is needed.
+
+    ```bash
+    npm install fluid-framework
+    ```
+  </Step>
+
+  <Step title="Define your schema">
+    Use `SchemaFactory` to describe the structure of your data. The string passed to the constructor is a unique namespace for your application — typically a reverse-domain identifier.
+
+    ```typescript
+    import { SchemaFactory } from "fluid-framework";
+
+    const sf = new SchemaFactory("com.myapp");
+
+    // Object node with typed fields
+    class Point extends sf.object("Point", {
+      x: sf.number,
+      y: sf.number,
+    }) {}
+
+    // Array node containing Points
+    class PointList extends sf.array("PointList", Point) {}
+
+    // Root object for the whole application
+    class AppRoot extends sf.object("AppRoot", {
+      title: sf.string,
+      points: PointList,
+      count: sf.number,
+      active: sf.boolean,
+    }) {}
+    ```
+
+    **Primitive leaf types** available on `SchemaFactory`:
+
+    | Type | Description |
+    |---|---|
+    | `sf.string` | UTF-8 string |
+    | `sf.number` | IEEE 754 double |
+    | `sf.boolean` | Boolean |
+    | `sf.null` | Null value |
+    | `sf.handle` | `IFluidHandle` reference to another DDS or Fluid object |
+
+    **Structural types:**
+
+    | Factory method | Description |
+    |---|---|
+    | `sf.object(name, fields)` | Named object with typed fields |
+    | `sf.array(name, allowedTypes)` | Ordered array of typed nodes |
+    | `sf.map(name, allowedTypes)` | String-keyed map of typed nodes |
+    | `sf.optional(allowedTypes)` | Field that may be `undefined` |
+    | `sf.required(allowedTypes)` | Explicitly required field |
+  </Step>
+
+  <Step title="Register SharedTree in ContainerSchema">
+    Declare a `SharedTree` entry in `initialObjects` when defining your `ContainerSchema`.
+
+    ```typescript
+    import { SharedTree, ContainerSchema } from "fluid-framework";
+
+    const schema: ContainerSchema = {
+      initialObjects: {
+        appTree: SharedTree,
+      },
+    };
+    ```
+  </Step>
+
+  <Step title="Get a TreeView">
+    After obtaining the container, call `viewWith` on the SharedTree object to get a typed `TreeView`. Pass a `TreeViewConfiguration` with your root schema.
+
+    ```typescript
+    import { TreeViewConfiguration } from "fluid-framework";
+
+    const { container } = await client.getContainer(containerId, schema);
+
+    const treeView = container.initialObjects.appTree.viewWith(
+      new TreeViewConfiguration({ schema: AppRoot })
+    );
+    ```
+
+    If the tree is new (no existing data), initialize `treeView.root`:
+
+    ```typescript
+    if (treeView.root === undefined) {
+      treeView.initialize(
+        new AppRoot({
+          title: "My App",
+          points: new PointList([]),
+          count: 0,
+          active: true,
+        })
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+## Reading data
+
+Once you have a `TreeView`, access data through `treeView.root` as though it were a plain JavaScript object:
+
+```typescript
+const root = treeView.root;
+
+console.log(root.title);        // "My App"
+console.log(root.count);        // 0
+console.log(root.points.length); // 0
+
+// Iterate an array node
+for (const point of root.points) {
+  console.log(point.x, point.y);
+}
+```
+
+Tree nodes are fully typed based on your schema. TypeScript will enforce the shape at compile time.
+
+## Writing data
+
+Assigning to a field triggers an automatic sync to all connected clients:
+
+```typescript
+// Update a primitive field
+root.title = "Updated Title";
+root.count = root.count + 1;
+
+// Insert into an array
+root.points.insertAtEnd(new Point({ x: 10, y: 20 }));
+root.points.insertAtStart(new Point({ x: 0, y: 0 }));
+root.points.insertAt(1, new Point({ x: 5, y: 5 }));
+
+// Remove from an array
+root.points.removeAt(0);
+
+// Replace an object field
+root.points[0] = new Point({ x: 99, y: 99 });
+```
+
+<Warning>
+**You cannot assign a plain object literal to an object node field.** This is a TypeScript language limitation — the setter type and getter type cannot both be strongly typed to the same plain object shape.
+
+```typescript
+// This does NOT compile:
+root.points[0] = { x: 1, y: 2 };
+
+// Use `new MyClass(...)` instead:
+root.points[0] = new Point({ x: 1, y: 2 });
+```
+
+Plain insertable content (object literals) can still be used when nested inside other insertable content, in array methods, or when initializing a view:
+
+```typescript
+// This works — nested inside insertable content
+const root = new AppRoot({
+  title: "Hello",
+  points: new PointList([{ x: 1, y: 2 }]), // plain object ok here
+  count: 0,
+  active: true,
+});
+```
+</Warning>
+
+## Array node operations
+
+`ArrayNode` provides a full set of methods for mutating ordered lists:
+
+| Method | Description |
+|---|---|
+| `insertAtStart(node)` | Insert at the beginning |
+| `insertAtEnd(node)` | Append to the end |
+| `insertAt(index, node)` | Insert at a specific index |
+| `removeAt(index)` | Remove the node at an index |
+| `removeRange(start?, end?)` | Remove a range of nodes |
+| `moveToStart(index)` | Move a node to the beginning |
+| `moveToEnd(index)` | Move a node to the end |
+| `moveToIndex(srcIndex, destIndex)` | Move a node to a specific index |
+| `moveRangeToEnd(start, end)` | Move a range of nodes to the end |
+
+```typescript
+// Move the last item to the front
+const last = root.points.length - 1;
+root.points.moveToStart(last);
+
+// Remove items 2 through 4 (exclusive)
+root.points.removeRange(2, 4);
+```
+
+## Optional fields
+
+Fields can be marked optional using `sf.optional(...)`. Optional fields may be `undefined` and can be cleared by assigning `undefined`:
+
+```typescript
+class Task extends sf.object("Task", {
+  title: sf.string,
+  dueDate: sf.optional(sf.string),   // may be absent
+  note: sf.optional(sf.string),
+}) {}
+
+const task = new Task({ title: "Launch", dueDate: undefined, note: undefined });
+
+// Set an optional field
+task.dueDate = "2026-01-01";
+
+// Clear it
+task.dueDate = undefined;
+```
+
+## Transactions
+
+Use `Tree.runTransaction()` to group multiple edits into a single atomic operation. If the callback throws, all changes are rolled back. If it returns `"rollback"`, the changes are also rolled back without throwing.
+
+```typescript
+import { Tree } from "fluid-framework";
+
+// All changes apply together or not at all
+Tree.runTransaction(root, () => {
+  root.title = "Batch Update";
+  root.count = 42;
+  root.points.insertAtEnd(new Point({ x: 1, y: 2 }));
+  root.points.insertAtEnd(new Point({ x: 3, y: 4 }));
+});
+
+// Conditional rollback
+Tree.runTransaction(root, () => {
+  root.count = root.count - 10;
+  if (root.count < 0) {
+    return Tree.runTransaction.rollback; // roll back
+  }
+});
+```
+
+## Events
+
+Listen for changes on the tree view or on individual nodes.
+
+### TreeView-level events
+
+```typescript
+// Fires when the root node is replaced (e.g. after schema upgrade)
+treeView.events.on("rootChanged", () => {
+  console.log("Root replaced:", treeView.root);
+});
+
+// Fires when the schema compatibility status changes
+treeView.events.on("schemaChanged", () => {
+  console.log("Schema changed");
+});
+```
+
+### Node-level events
+
+```typescript
+import { Tree } from "fluid-framework";
+
+// Fires when any property of `root` changes
+const off = Tree.on(root, "nodeChanged", (data) => {
+  console.log("Root node changed");
+});
+
+// Fires when root or any descendant changes
+Tree.on(root, "treeChanged", () => {
+  console.log("Something in the tree changed");
+});
+
+// Unsubscribe
+off();
+```
+
+## Tree utility API
+
+The static `Tree` object provides utilities for inspecting and navigating tree nodes at runtime:
+
+```typescript
+import { Tree } from "fluid-framework";
+
+// Type narrowing
+if (Tree.is(node, Point)) {
+  console.log("It's a Point:", node.x, node.y);
+}
+
+// Get the schema of a node
+const schema = Tree.schema(node);
+
+// Get the parent node (or undefined if it's the root)
+const parent = Tree.parent(node);
+
+// Get the key under which this node is stored in its parent
+const key = Tree.key(node); // string for objects/maps, number for arrays
+
+// Get the TreeStatus of a node
+const status = Tree.status(node); // "InDocument" | "Removed" | "New"
+```
+
+## FAQ
+
+<AccordionGroup>
+  <Accordion title="Why can't I assign an object literal to a field?">
+    This is a [TypeScript language limitation](https://github.com/microsoft/TypeScript/issues/43826). SharedTree needs the setter type to accept `MyClass` instances so that the getter and setter share a compatible type. Plain object literals don't match this type.
+
+    Use `new MyClass(...)` when assigning to object fields:
+
+    ```typescript
+    // Wrong — does not compile
+    root.myField = { x: 1, y: 2 };
+
+    // Correct
+    root.myField = new Point({ x: 1, y: 2 });
+    ```
+
+    Object literals are still accepted when nested inside other insertable content (e.g. inside a `new OuterClass(...)` constructor) or in array insertion methods.
+  </Accordion>
+
+  <Accordion title="Why is my insertable content typed as `never`?">
+    This commonly happens when you define an array of schema types without `as const`:
+
+    ```typescript
+    // BAD — TypeScript widens the type to (typeof ItemA | typeof ItemB)[]
+    const itemTypes = [ItemA, ItemB];
+    class Holder extends sf.object("Holder", { item: itemTypes }) {}
+
+    const holder = new Holder({ item: new ItemA({ a: 42 }) });
+    // Error: Type 'ItemA' is not assignable to type 'never'
+    ```
+
+    Fix by using `as const` to capture a tuple type:
+
+    ```typescript
+    // GOOD — TypeScript preserves the tuple [typeof ItemA, typeof ItemB]
+    const itemTypes = [ItemA, ItemB] as const;
+    class Holder extends sf.object("Holder", { item: itemTypes }) {}
+
+    const holder = new Holder({ item: new ItemA({ a: 42 }) }); // OK
+    ```
+  </Accordion>
+
+  <Accordion title="Why is my optional field typed as only `undefined`?">
+    If the `AllowedTypes` for an optional field resolves to `never`, only `undefined` remains as a valid value. This is usually caused by the same `as const` issue described above, or by a circular schema reference that TypeScript cannot resolve.
+  </Accordion>
+
+  <Accordion title="Can I add methods to schema classes?">
+    Yes. Schema classes are regular TypeScript classes. You can add instance methods, static methods, and getters:
+
+    ```typescript
+    class Point extends sf.object("Point", {
+      x: sf.number,
+      y: sf.number,
+    }) {
+      distanceTo(other: Point): number {
+        return Math.sqrt((this.x - other.x) ** 2 + (this.y - other.y) ** 2);
+      }
+
+      toString(): string {
+        return `(${this.x}, ${this.y})`;
+      }
+    }
+    ```
+
+    Avoid custom constructors — they will break node construction. Use static factory methods instead if needed.
+  </Accordion>
+
+  <Accordion title="How do I use instanceof with tree nodes?">
+    Because schema classes are real classes, standard `instanceof` checks work:
+
+    ```typescript
+    if (node instanceof Point) {
+      console.log(node.x, node.y);
+    }
+    ```
+
+    You can also use `Tree.is(node, MyClass)` which has slightly better handling for union schemas.
+  </Accordion>
+</AccordionGroup>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Data structures overview" icon="grid-2" href="/data-structures/overview">
+    Compare all available DDSes and understand when to use each.
+  </Card>
+  <Card title="Schema evolution" icon="arrows-rotate" href="/advanced/schema-evolution">
+    How to evolve your SharedTree schema over time without breaking existing documents.
+  </Card>
+  <Card title="SharedTree API reference" icon="code" href="/api/shared-tree">
+    Full API docs for SchemaFactory, Tree, TreeView, and all related types.
+  </Card>
+  <Card title="fluid-framework API reference" icon="code" href="/api/fluid-framework">
+    Complete exported API surface for the fluid-framework package.
+  </Card>
+</CardGroup>

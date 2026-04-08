@@ -1,80 +1,269 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Build a collaborative shared-notes app from scratch using SharedTree and a local Tinylicious server."
 ---
 
-## Get started in three steps
+This guide takes you from zero to a working collaborative app. By the end you will have a browser page where multiple tabs share a live list of notes — changes in one tab appear instantly in all others.
 
-Get your documentation site running locally and make your first customization.
+<Note>
+  This quickstart uses **Tinylicious**, a lightweight local Fluid server intended for development only. See the [service clients guide](/guides/service-clients) when you are ready to deploy against Azure Fluid Relay.
+</Note>
 
-### Step 1: Set up your local environment
+## Prerequisites
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+- **Node.js** 20.10.0 or later ([nodejs.org](https://nodejs.org))
+- A package manager: npm, yarn, or pnpm
+- Basic familiarity with TypeScript
 
-### Step 2: Deploy your changes
+<Steps>
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+<Step title="Create a project">
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+Create a new directory and initialize a TypeScript project.
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+```bash
+mkdir fluid-notes && cd fluid-notes
+npm init -y
+npm install --save-dev typescript
+npx tsc --init
+```
 
-### Step 3: Go live
+</Step>
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+<Step title="Install Fluid packages">
+
+You need two packages: `fluid-framework` (the main client library) and `@fluidframework/tinylicious-client` (the local dev service client).
+
+<CodeGroup>
+```bash npm
+npm install fluid-framework @fluidframework/tinylicious-client
+```
+```bash yarn
+yarn add fluid-framework @fluidframework/tinylicious-client
+```
+```bash pnpm
+pnpm add fluid-framework @fluidframework/tinylicious-client
+```
+</CodeGroup>
+
+</Step>
+
+<Step title="Start Tinylicious">
+
+Tinylicious is a minimal Fluid ordering and storage server designed for local development. Run it in a separate terminal — it stays running while you work.
+
+```bash
+npx tinylicious
+```
+
+You should see output like:
+
+```
+Starting Tinylicious on port 7070
+```
+
+<Tip>
+  Tinylicious stores data in memory. Restarting it clears all containers, which is useful when iterating on schema changes during development.
+</Tip>
+
+</Step>
+
+<Step title="Define a schema">
+
+Create a file `src/schema.ts`. A schema describes the shape of your collaborative data.
+
+`SchemaFactory` is the entry point. Give it a unique namespace string — this identifies your schema across sessions and is part of the document format.
+
+```typescript
+// src/schema.ts
+import { SchemaFactory, TreeViewConfiguration } from "fluid-framework";
+
+// The namespace should be unique to your application.
+const sf = new SchemaFactory("com.example.notes-app");
+
+/**
+ * A single collaborative note.
+ */
+export class Note extends sf.object("Note", {
+  text: sf.string,
+  author: sf.string,
+}) {}
+
+/**
+ * The root of the collaborative document: a list of notes.
+ */
+export class NotesApp extends sf.object("NotesApp", {
+  notes: sf.array(Note),
+}) {}
+
+/**
+ * The TreeViewConfiguration is what you pass when opening a SharedTree view.
+ */
+export const appTreeConfig = new TreeViewConfiguration({ schema: NotesApp });
+```
+
+Each class declared with `sf.object(...)` becomes a strongly typed node in the tree. Fields use primitive builders (`sf.string`, `sf.number`, `sf.boolean`) or other node classes.
+
+</Step>
+
+<Step title="Create or load a container">
+
+Create a file `src/fluid.ts`. This module handles connecting to Tinylicious and getting a reference to your shared tree.
+
+```typescript
+// src/fluid.ts
+import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+import { SharedTree } from "fluid-framework";
+import type { IFluidContainer } from "fluid-framework";
+import { appTreeConfig, NotesApp } from "./schema.js";
+
+// The container schema declares which DDSes exist on this container.
+const containerSchema = {
+  initialObjects: {
+    appTree: SharedTree,
+  },
+} as const;
+
+export type AppContainerSchema = typeof containerSchema;
+
+export async function getSharedNotes(): Promise<{
+  container: IFluidContainer<AppContainerSchema>;
+  root: NotesApp;
+}> {
+  const client = new TinyliciousClient();
+
+  let container: IFluidContainer<AppContainerSchema>;
+
+  if (location.hash.length === 0) {
+    // No container ID in the URL — create a new one.
+    ({ container } = await client.createContainer(containerSchema, "2"));
+
+    // Attaching uploads the container to Tinylicious and returns its unique ID.
+    const containerId = await container.attach();
+    location.hash = containerId;
+  } else {
+    // Container ID already in the URL — join the existing session.
+    const containerId = location.hash.slice(1);
+    ({ container } = await client.getContainer(containerId, containerSchema, "2"));
+  }
+
+  // Open a typed view of the SharedTree using our schema.
+  const treeView = container.initialObjects.appTree.viewWith(appTreeConfig);
+
+  if (treeView.compatibility.canInitialize) {
+    // First client: initialize the root with empty notes.
+    treeView.initialize(new NotesApp({ notes: [] }));
+  }
+
+  return { container, root: treeView.root };
+}
+```
+
+<Note>
+  The `"2"` passed to `createContainer` and `getContainer` is the Fluid protocol compatibility version. Always pass `"2"` for applications using `fluid-framework` v2.x.
+</Note>
+
+</Step>
+
+<Step title="Read and write shared tree data">
+
+Create `src/app.ts`. This is your application entry point — it renders notes and lets you add new ones.
+
+```typescript
+// src/app.ts
+import { getSharedNotes } from "./fluid.js";
+import { Note } from "./schema.js";
+import { Tree } from "fluid-framework";
+
+async function main() {
+  const { root } = await getSharedNotes();
+
+  const listEl = document.createElement("ul");
+  document.body.appendChild(listEl);
+
+  // Render the current notes.
+  function render() {
+    listEl.innerHTML = "";
+    for (const note of root.notes) {
+      const li = document.createElement("li");
+      li.textContent = `${note.author}: ${note.text}`;
+      listEl.appendChild(li);
+    }
+  }
+
+  render();
+
+  // Re-render whenever the tree changes (local or remote).
+  Tree.on(root, "treeChanged", render);
+
+  // Add note UI.
+  const input = document.createElement("input");
+  input.placeholder = "Note text";
+  document.body.appendChild(input);
+
+  const button = document.createElement("button");
+  button.textContent = "Add note";
+  document.body.appendChild(button);
+
+  button.addEventListener("click", () => {
+    const text = input.value.trim();
+    if (!text) return;
+
+    // Writing to root.notes is a collaborative edit — it is broadcast to all peers.
+    root.notes.insertAtEnd(new Note({ text, author: "me" }));
+    input.value = "";
+  });
+}
+
+main().catch(console.error);
+```
+
+The `Tree.on(root, "treeChanged", render)` call subscribes to all changes anywhere in the tree — whether they originated locally or arrived from a remote peer.
+
+</Step>
+
+<Step title="Open in multiple browser tabs">
+
+Build and serve your app. If you are using webpack or Vite, start your dev server. Then:
+
+1. Open `http://localhost:<your-port>` in a browser tab.
+2. Copy the full URL (it now contains a `#<containerId>` hash).
+3. Paste it into a second browser tab.
+
+Both tabs are connected to the same Fluid container. Add a note in one tab and watch it appear in the other immediately.
+
+<Tip>
+  Because the container ID lives in the URL hash, you can share the URL with anyone on the same local network (or the same machine) to collaborate. In production, your application would handle container ID sharing through your own backend.
+</Tip>
+
+</Step>
+
+</Steps>
+
+## What just happened
+
+Here is a summary of the data flow:
+
+1. **Tab A** writes `root.notes.insertAtEnd(...)`. Fluid applies the change locally (optimistically) and sends an operation to Tinylicious.
+2. **Tinylicious** assigns the operation a sequence number and fans it out to all connected clients.
+3. **Tab B** receives the sequenced operation and applies it to its local copy of the tree.
+4. Tab B's `treeChanged` event fires and `render()` updates the DOM.
+
+Because all clients apply the same sequence of operations, they always converge to the same state — even if both tabs make changes at exactly the same time.
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Core concepts" icon="book-open" href="/concepts">
+    Understand containers, DDSes, merge resolution, and API stability tiers in depth.
+  </Card>
+  <Card title="SharedTree" icon="tree" href="/data-structures/shared-tree">
+    Explore the full schema API, array editing, and tree events.
+  </Card>
+  <Card title="Service clients" icon="server" href="/guides/service-clients">
+    Switch to AzureClient for production deployments.
+  </Card>
+  <Card title="Schema evolution" icon="arrows-rotate" href="/advanced/schema-evolution">
+    Learn how to safely change your schema without breaking existing documents.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

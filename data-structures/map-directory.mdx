@@ -1,0 +1,282 @@
+---
+title: "SharedMap, SharedDirectory, and SharedCounter"
+description: "Key-value DDSes for simple shared state and an atomic integer counter. SharedMap and SharedDirectory are legacy since Fluid Framework v2 — prefer SharedTree for new applications."
+---
+
+This page covers three DDSes suited to simple shared state: **SharedMap** for flat key-value pairs, **SharedDirectory** for hierarchically namespaced key-value pairs, and **SharedCounter** for atomic integer counters.
+
+<Warning>
+**SharedMap** and **SharedDirectory** are marked `@legacy` as of Fluid Framework v2. They are still fully supported and will not be removed imminently, but new applications should use **SharedTree** instead. SharedTree provides a superset of their functionality with stronger typing, better merge semantics, and long-term investment from the framework team.
+
+See [SharedTree](/data-structures/shared-tree) to get started.
+</Warning>
+
+## SharedMap
+
+`SharedMap` is a distributed key-value store. Keys must be strings. Values must be JSON-serializable plain objects or `IFluidHandle` references to other Fluid objects.
+
+Concurrent writes to the same key are resolved with **last write wins** semantics — the operation sequenced last by the Fluid service wins.
+
+### Declaring SharedMap
+
+Add `SharedMap` to your `ContainerSchema`:
+
+```typescript
+import { ContainerSchema } from "fluid-framework";
+import { SharedMap } from "fluid-framework/legacy";
+
+const schema: ContainerSchema = {
+  initialObjects: {
+    settings: SharedMap,
+  },
+};
+
+const { container } = await client.getContainer(containerId, schema);
+const settings = container.initialObjects.settings;
+```
+
+### Reading and writing
+
+```typescript
+// Write a value
+settings.set("theme", "dark");
+settings.set("fontSize", 16);
+settings.set("showSidebar", true);
+
+// Read a value (returns undefined if the key doesn't exist)
+const theme = settings.get("theme");          // "dark"
+const fontSize = settings.get("fontSize");    // 16
+
+// Check if a key exists
+if (settings.has("theme")) {
+  console.log("Theme is set");
+}
+
+// Delete a key
+settings.delete("theme");
+
+// Iterate all entries
+for (const [key, value] of settings.entries()) {
+  console.log(key, value);
+}
+```
+
+### Events
+
+```typescript
+// Fired when any key is set or deleted
+settings.on("valueChanged", (changed, local) => {
+  // `changed.key` — the key that changed
+  // `changed.previousValue` — the value before the change
+  // `local` — true if this client made the change
+  console.log(`Key "${changed.key}" changed`);
+  if (!local) {
+    // React to a remote change
+    updateUI(changed.key, settings.get(changed.key));
+  }
+});
+
+// Fired when clear() is called
+settings.on("clear", (local) => {
+  console.log("Map cleared");
+});
+```
+
+### Storing handles
+
+You can store references to other DDSes or Fluid objects using their `handle` property:
+
+```typescript
+// Store a reference to another DDS
+const otherTree = container.initialObjects.appTree;
+settings.set("treeRef", otherTree.handle);
+
+// Later, retrieve and resolve the handle
+const handle = settings.get("treeRef");
+const tree = await handle.get();
+```
+
+---
+
+## SharedDirectory
+
+`SharedDirectory` extends `SharedMap` with a tree of subdirectories, letting you organize key-value pairs under named paths. Both the root `SharedDirectory` and any subdirectory implement the `IDirectory` interface.
+
+<Warning>
+**SharedDirectory** is also `@legacy` since Fluid Framework v2. For namespaced data, prefer using nested objects in **SharedTree** instead.
+</Warning>
+
+### Declaring SharedDirectory
+
+```typescript
+import { ContainerSchema } from "fluid-framework";
+import { SharedDirectory } from "fluid-framework/legacy";
+
+const schema: ContainerSchema = {
+  initialObjects: {
+    appDir: SharedDirectory,
+  },
+};
+
+const { container } = await client.getContainer(containerId, schema);
+const appDir = container.initialObjects.appDir;
+```
+
+### Set and get values
+
+Values on a directory are set and retrieved the same way as `SharedMap`:
+
+```typescript
+appDir.set("version", "1.0.0");
+const version = appDir.get("version"); // "1.0.0"
+```
+
+### Working with subdirectories
+
+```typescript
+// Create a subdirectory
+const userDir = appDir.createSubDirectory("users");
+
+// Access values in the subdirectory
+userDir.set("alice", { role: "admin", active: true });
+userDir.set("bob",   { role: "editor", active: false });
+
+// Retrieve the subdirectory later
+const users = appDir.getSubDirectory("users");
+const alice = users?.get("alice"); // { role: "admin", active: true }
+
+// Navigate with getWorkingDirectory (relative path)
+const sameUsers = appDir.getWorkingDirectory("users");
+
+// Check if a subdirectory exists
+if (appDir.hasSubDirectory("users")) {
+  // ...
+}
+
+// Delete a subdirectory (fires "dispose" on the subdirectory)
+appDir.deleteSubDirectory("users");
+```
+
+### Events
+
+```typescript
+// Fires when a key's value changes in this directory or any subdirectory
+appDir.on("valueChanged", (changed, local, target) => {
+  // `target` is the IDirectory where the change occurred
+  // `changed.absolutePath` gives the full path to the subdirectory
+  console.log(`Value changed at: ${changed.absolutePath}`);
+});
+
+// Fires when a subdirectory is added or removed
+appDir.on("subDirectoryChanged", (path, isSubDirectoryDelete, local) => {
+  if (isSubDirectoryDelete) {
+    console.log(`Subdirectory deleted: ${path}`);
+  } else {
+    console.log(`Subdirectory created: ${path}`);
+  }
+});
+```
+
+---
+
+## SharedCounter
+
+`SharedCounter` is a DDS for a single shared integer value. Unlike storing a counter in a `SharedMap`, `SharedCounter` operates on **deltas** (increments and decrements), not absolute values. This means two clients incrementing the same counter concurrently will both have their increments applied — the final value will be the sum of both increments.
+
+### Why use SharedCounter instead of SharedMap?
+
+If you stored a counter as a number in `SharedMap`, concurrent writes use last-write-wins. Two users voting simultaneously would both read `0`, both write `1`, and one vote would be lost. `SharedCounter` avoids this by sending `+1` operations rather than `set(1)`.
+
+### Installation
+
+`SharedCounter` is available via `@fluidframework/counter` or as a re-export from `fluid-framework`:
+
+```bash
+npm install @fluidframework/counter
+```
+
+### Declaring SharedCounter
+
+```typescript
+import { SharedCounter } from "@fluidframework/counter";
+import { ContainerSchema } from "fluid-framework";
+
+const schema: ContainerSchema = {
+  initialObjects: {
+    likeCount: SharedCounter,
+  },
+};
+
+const { container } = await client.getContainer(containerId, schema);
+const likeCount = container.initialObjects.likeCount;
+```
+
+### Reading and incrementing
+
+```typescript
+// Read the current value (starts at 0)
+console.log(likeCount.value); // 0
+
+// Increment by a positive integer
+likeCount.increment(1);       // +1 like
+
+// Decrement by passing a negative integer
+likeCount.increment(-1);      // undo a like
+
+// Increment by larger amounts
+likeCount.increment(10);
+```
+
+<Note>
+`SharedCounter` only supports integer values. Passing a non-integer will throw an error.
+</Note>
+
+### Events
+
+```typescript
+// Fired on every increment (from any client, including local)
+likeCount.on("incremented", (delta, newValue) => {
+  // `delta` — the amount of the increment (positive or negative)
+  // `newValue` — the new total value
+  document.getElementById("count").textContent = String(newValue);
+});
+```
+
+### Example: like button
+
+```typescript
+const likeCount = container.initialObjects.likeCount;
+const button = document.getElementById("like-button");
+const label = document.getElementById("like-count");
+
+// Keep the label in sync with the counter
+label.textContent = String(likeCount.value);
+likeCount.on("incremented", (_delta, newValue) => {
+  label.textContent = String(newValue);
+});
+
+// Increment when clicked
+button.addEventListener("click", () => {
+  likeCount.increment(1);
+});
+```
+
+---
+
+## Choosing between these DDSes
+
+| Scenario | Recommended |
+|---|---|
+| Structured app data with multiple fields | SharedTree |
+| Atomic counters (likes, votes, sequence numbers) | SharedCounter |
+| Simple key-value sharing (legacy code) | SharedMap |
+| Namespaced key-value (legacy code) | SharedDirectory |
+
+<CardGroup cols={2}>
+  <Card title="SharedTree" icon="tree" href="/data-structures/shared-tree">
+    The recommended replacement for SharedMap and SharedDirectory in new applications.
+  </Card>
+  <Card title="SharedString and sequences" icon="text" href="/data-structures/sequences">
+    Collaborative text editing and sequence DDSes for advanced use cases.
+  </Card>
+</CardGroup>

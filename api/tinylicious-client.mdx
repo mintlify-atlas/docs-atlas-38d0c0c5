@@ -1,0 +1,333 @@
+---
+title: "@fluidframework/tinylicious-client"
+description: "Service client for local Fluid development using the Tinylicious in-memory server."
+---
+
+The `@fluidframework/tinylicious-client` package provides a simple way to consume collaborative Fluid data with Tinylicious — a minimal, local, in-memory Fluid service designed for prototyping and development. It exposes the same container API as [`AzureClient`](/api/azure-client), so you can switch to Azure Fluid Relay for production with minimal code changes.
+
+<Warning>
+  Tinylicious is for **local development only**. It stores all data in memory, which is lost when the server restarts. It has no authentication, supports only a single machine, and must never be used in production.
+</Warning>
+
+## Installation
+
+<CodeGroup>
+
+```bash npm
+npm install @fluidframework/tinylicious-client
+```
+
+```bash yarn
+yarn add @fluidframework/tinylicious-client
+```
+
+```bash pnpm
+pnpm add @fluidframework/tinylicious-client
+```
+
+</CodeGroup>
+
+### API import paths
+
+| Import path | API tier |
+|---|---|
+| `@fluidframework/tinylicious-client` | `public` (stable, SemVer) |
+| `@fluidframework/tinylicious-client/beta` | `beta` |
+
+See [API support levels](/advanced/api-support-levels) for details on stability guarantees.
+
+---
+
+## Starting Tinylicious
+
+Before your application can connect, the Tinylicious server must be running.
+
+```bash
+npx tinylicious
+```
+
+<Note>
+  Tinylicious starts on port **7070** by default. The `TinyliciousClient` will connect to `localhost:7070` unless you override the port or domain in `TinyliciousConnectionConfig`.
+</Note>
+
+---
+
+## TinyliciousClient class
+
+`TinyliciousClient` connects your application to a running Tinylicious server and provides methods to create and retrieve collaborative containers.
+
+```typescript
+import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+
+const client = new TinyliciousClient();
+```
+
+### Constructor
+
+```typescript
+new TinyliciousClient(config?: TinyliciousClientProps)
+```
+
+All configuration is optional. If no props are provided, the client connects to `localhost:7070`.
+
+<ParamField path="config" type="TinyliciousClientProps">
+  Optional configuration object.
+
+  <Expandable title="TinyliciousClientProps properties">
+    <ParamField path="connection" type="TinyliciousConnectionConfig">
+      Optional connection settings. If omitted, connects to `localhost:7070` using the default token provider.
+    </ParamField>
+    <ParamField path="logger" type="ITelemetryBaseLogger">
+      Optional logger instance to receive diagnostic telemetry messages.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### TinyliciousConnectionConfig
+
+<ParamField path="port" type="number">
+  Override the Tinylicious port. Defaults to `7070`.
+</ParamField>
+<ParamField path="domain" type="string">
+  Override the Tinylicious domain. Defaults to `"localhost"`.
+</ParamField>
+<ParamField path="tokenProvider" type="ITokenProvider">
+  Override the token provider. Defaults to `InsecureTinyliciousTokenProvider` with document read, write, and summarizer write scopes.
+</ParamField>
+
+```typescript
+import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+
+// Default — connects to localhost:7070
+const client = new TinyliciousClient();
+
+// Custom port
+const client = new TinyliciousClient({
+  connection: { port: 7071 },
+});
+
+// Custom domain and port
+const client = new TinyliciousClient({
+  connection: { domain: "192.168.1.10", port: 7070 },
+});
+```
+
+---
+
+## Methods
+
+### createContainer
+
+Creates a new detached container. The container is not connected to Tinylicious until you call `container.attach()`.
+
+```typescript
+createContainer(
+  containerSchema: ContainerSchema,
+  compatibilityMode: CompatibilityMode,
+): Promise<{ container: IFluidContainer; services: TinyliciousContainerServices }>
+```
+
+<ParamField path="containerSchema" type="ContainerSchema" required>
+  Defines the initial collaborative objects and optional dynamic object types for the container. See [containers](/guides/containers) for schema details.
+</ParamField>
+<ParamField path="compatibilityMode" type='"1" | "2"' required>
+  Determines the runtime interoperability mode. Use `"2"` for new applications (2.x clients only). Use `"1"` to support interop with 1.x clients.
+</ParamField>
+
+**Returns:** `Promise<{ container: IFluidContainer; services: TinyliciousContainerServices }>`
+
+```typescript
+const schema = {
+  initialObjects: {
+    map1: SharedMap,
+  },
+};
+
+const { container, services } = await client.createContainer(schema, "2");
+
+// Set initial data before attaching
+container.initialObjects.map1.set("greeting", "hello");
+
+// Attach to Tinylicious — returns the container ID string
+const containerId = await container.attach();
+console.log("Container ID:", containerId);
+```
+
+### getContainer
+
+Retrieves an existing container by its unique ID.
+
+```typescript
+getContainer(
+  id: string,
+  containerSchema: ContainerSchema,
+  compatibilityMode: CompatibilityMode,
+): Promise<{ container: IFluidContainer; services: TinyliciousContainerServices }>
+```
+
+<ParamField path="id" type="string" required>
+  Unique ID of the container. This is the value returned by `container.attach()` when the container was created.
+</ParamField>
+<ParamField path="containerSchema" type="ContainerSchema" required>
+  Must match the schema used when the container was created.
+</ParamField>
+<ParamField path="compatibilityMode" type='"1" | "2"' required>
+  Must match the compatibility mode used when the container was created.
+</ParamField>
+
+**Returns:** `Promise<{ container: IFluidContainer; services: TinyliciousContainerServices }>`
+
+```typescript
+const { container, services } = await client.getContainer(containerId, schema, "2");
+const map1 = container.initialObjects.map1;
+console.log(map1.get("greeting")); // "hello"
+```
+
+---
+
+## TinyliciousContainerServices
+
+Returned alongside the container from `createContainer` and `getContainer`. Provides Tinylicious-specific runtime services.
+
+<ResponseField name="audience" type="ITinyliciousAudience">
+  The audience object for the container session. Use it to get the current members and listen for join/leave events.
+</ResponseField>
+
+```typescript
+const { container, services } = await client.getContainer(id, schema, "2");
+
+const audience = services.audience;
+const members = audience.getMembers();
+
+audience.on("membersChanged", () => {
+  console.log("Current members:", audience.getMembers());
+});
+```
+
+`ITinyliciousAudience` is typed as `IServiceAudience<TinyliciousMember>`.
+
+---
+
+## TinyliciousMember
+
+Represents a user connected to a Tinylicious container session.
+
+<ResponseField name="userId" type="string">
+  User ID for the connected member.
+</ResponseField>
+<ResponseField name="userName" type="string">
+  Display name of the connected member.
+</ResponseField>
+<ResponseField name="connections" type="IConnection[]">
+  Array of active connections for this user.
+</ResponseField>
+
+---
+
+## Complete example
+
+The following example demonstrates a full local development workflow using `TinyliciousClient` with `SharedTree`.
+
+```typescript
+import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+import { SchemaFactory, SharedTree, TreeViewConfiguration } from "fluid-framework";
+
+// 1. Define a SharedTree schema
+const sf = new SchemaFactory("com.example");
+class AppRoot extends sf.object("AppRoot", {
+  message: sf.string,
+}) {}
+
+// 2. Create the client (connects to localhost:7070)
+const client = new TinyliciousClient();
+const schema = { initialObjects: { tree: SharedTree } };
+
+// 3. Create a new container
+const { container } = await client.createContainer(schema, "2");
+const containerId = await container.attach();
+console.log("Container ID:", containerId);
+
+// 4. Initialize the tree
+const treeView = container.initialObjects.tree.viewWith(
+  new TreeViewConfiguration({ schema: AppRoot }),
+);
+treeView.initialize(new AppRoot({ message: "Hello from SharedTree!" }));
+
+// 5. In another session — get the existing container
+const { container: existing } = await client.getContainer(containerId, schema, "2");
+const existingView = existing.initialObjects.tree.viewWith(
+  new TreeViewConfiguration({ schema: AppRoot }),
+);
+console.log(existingView.root.message); // "Hello from SharedTree!"
+
+// 6. Mutations are automatically synced to all connected clients
+existingView.root.message = "Updated message";
+```
+
+---
+
+## Using initial objects
+
+`initialObjects` are loaded into memory as soon as the container is loaded. Access them directly off the container.
+
+```typescript
+const schema = {
+  initialObjects: {
+    map1: SharedMap,
+    text1: SharedString,
+  },
+};
+
+const { container } = await client.getContainer(id, schema, "2");
+
+const map1 = container.initialObjects.map1;
+const text1 = container.initialObjects.text1;
+```
+
+## Using dynamic objects
+
+Dynamic objects are created at runtime and must be declared in `dynamicObjectTypes`. Store a handle to the dynamic object rather than the object itself.
+
+```typescript
+const schema = {
+  initialObjects: {
+    map1: SharedMap,
+  },
+  dynamicObjectTypes: [SharedString],
+};
+
+const { container } = await client.getContainer(id, schema, "2");
+const map1 = container.initialObjects.map1;
+
+// Create a dynamic object
+const newText = await container.create(SharedString);
+map1.set("text-id", newText.handle);
+
+// Resolve the handle to use the object
+const textHandle = map1.get("text-id");
+const text = await textHandle.get();
+```
+
+---
+
+## Limitations
+
+<Warning>
+  Tinylicious is not suitable for production use. It is a development-only tool with the following constraints:
+</Warning>
+
+- **In-memory only** — all container data is lost when the Tinylicious process restarts.
+- **No authentication** — any client can connect without credentials.
+- **Single machine** — Tinylicious does not support multi-machine or networked collaboration.
+- **No persistence** — there is no durable storage; data exists only for the lifetime of the process.
+
+For production deployments, see [AzureClient](/api/azure-client) and [connecting services](/advanced/connecting-services).
+
+---
+
+## Related
+
+- [Local development guide](/advanced/local-development)
+- [Service clients guide](/guides/service-clients)
+- [AzureClient API reference](/api/azure-client)
+- [Containers](/guides/containers)

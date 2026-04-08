@@ -1,0 +1,150 @@
+---
+title: "API support levels"
+description: "How Fluid Framework's stability tiers work, what each import path means, and how to choose the right version range for your project."
+---
+
+Fluid Framework uses a four-tier API stability system. Each tier has a dedicated import path and a corresponding set of SemVer guarantees. Choosing the right tier for your dependencies avoids unexpected breaking changes.
+
+## Import paths
+
+<Tabs>
+  <Tab title="Public (stable)">
+    ```typescript
+    // Stable APIs — covered by SemVer; breaking changes require a major version bump
+    import { SharedTree, TreeViewConfiguration, SchemaFactory } from "fluid-framework";
+    import { AzureClient } from "@fluidframework/azure-client";
+    import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+    ```
+    Use this path for all production code. The public surface is the default export of each package.
+  </Tab>
+  <Tab title="Beta">
+    ```typescript
+    // Beta APIs — nearly stable, may change in minor versions with advance notice
+    import { getPresence } from "fluid-framework/beta";
+    import { getPresence } from "@fluidframework/presence/beta";
+    import { TinyliciousClient } from "@fluidframework/tinylicious-client/beta";
+    ```
+    Beta APIs are complete features that are close to stabilization. They may change between minor releases, but the team will give notice before making breaking changes.
+  </Tab>
+  <Tab title="Alpha">
+    ```typescript
+    // Alpha APIs — experimental, may change or be removed without notice
+    import { configuredSharedTree, SchemaFactoryAlpha } from "fluid-framework/alpha";
+    import { TreeAlpha } from "@fluidframework/tree/alpha";
+    ```
+    Alpha APIs are actively in development. Use them to experiment with upcoming features, but do not ship them to production. They can be removed or redesigned in any release.
+  </Tab>
+  <Tab title="Legacy">
+    ```typescript
+    // Legacy APIs — deprecated, will be removed in a future major release
+    import { SharedMap } from "fluid-framework/legacy";
+    import { SharedString } from "@fluidframework/sequence/legacy";
+    ```
+    Legacy APIs are supported for backward compatibility only. Migrate away from them as soon as practical.
+  </Tab>
+</Tabs>
+
+<Note>
+These subpath exports (`/beta`, `/alpha`, `/legacy`) require TypeScript's `moduleResolution` to be set to `Node16`, `NodeNext`, or `Bundler` in your `tsconfig.json`. The older `Node10` resolution mode does not support package.json `exports` and cannot resolve these paths.
+
+```json
+{
+  "compilerOptions": {
+    "moduleResolution": "NodeNext"
+  }
+}
+```
+</Note>
+
+## What each tier means
+
+| Tier | TSDoc tag | Import path | SemVer guarantee |
+|---|---|---|---|
+| Public | `@public` | `fluid-framework` | Breaking changes require a major version bump |
+| Beta | `@beta` | `fluid-framework/beta` | May change in minor versions with advance notice |
+| Alpha | `@alpha` | `fluid-framework/alpha` | May change or be removed in any release |
+| Legacy | `@legacy` | `fluid-framework/legacy` | Deprecated; will be removed in a future major release |
+| Internal | `@internal` | Not exported | Private implementation detail; not for application use |
+
+### `@public` — stable
+
+Public APIs are the default surface. They follow [Semantic Versioning](https://semver.org/): a breaking change requires incrementing the major version number. This is the tier you should depend on for all production code.
+
+### `@beta` — nearly stable
+
+Beta APIs are feature-complete but may have minor interface adjustments before promotion to public. The team gives advance notice before making breaking changes. Beta APIs are appropriate for preview builds, proof-of-concept projects, and features that need the latest capabilities.
+
+### `@alpha` — experimental
+
+Alpha APIs are in active development and may be redesigned, renamed, or removed without notice between any two releases. They exist to let early adopters provide feedback before an API is finalized. Avoid them in production.
+
+### `@legacy` / `@internal` — deprecated or private
+
+Legacy APIs are kept only for backward compatibility. New development should use the public APIs instead. `SharedMap`, for example, is available at `fluid-framework/legacy` but all new applications should use `SharedTree`.
+
+Internal APIs are never intended for application use and carry no stability guarantees at all.
+
+## Identifying the tier from source code
+
+Every exported symbol in the Fluid Framework source is annotated with a TSDoc release tag. You can see the tier of any API by checking its doc comment:
+
+```typescript
+/**
+ * The primary entry point for working with SharedTree.
+ * @public
+ */
+export class SharedTree { ... }
+
+/**
+ * Access presence features on a connected container.
+ * @beta
+ */
+export function getPresence(container: IFluidContainer): IPresence { ... }
+
+/**
+ * Low-level configuration for SharedTree. Subject to change.
+ * @alpha
+ */
+export function configuredSharedTree(options: SharedTreeOptions): IChannelFactory { ... }
+```
+
+API reference documentation at [fluidframework.com/docs/apis](https://fluidframework.com/docs/apis) also labels each symbol with its stability tier.
+
+## Recommended version range practices
+
+```json
+{
+  "dependencies": {
+    "fluid-framework": "^2.x.x",
+    "@fluidframework/azure-client": "^2.x.x"
+  }
+}
+```
+
+- **Public APIs** — use the `^` (caret) range. This allows automatic patch and minor updates, which is safe because public APIs only break on major version bumps.
+- **Beta APIs** — use the `~` (tilde) range. This allows patch-only updates and prevents accidental upgrade to a minor version that contains breaking beta changes.
+- **Alpha APIs** — pin to an exact version if you must use them. Their surface can change in any release.
+
+```json
+{
+  "dependencies": {
+    "fluid-framework": "^2.10.0",
+    "@fluidframework/presence": "~2.10.0"
+  }
+}
+```
+
+<Warning>
+Do not use alpha APIs in production applications. The Fluid Framework team does not guarantee backward compatibility for alpha-tier exports.
+</Warning>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Schema evolution" icon="arrow-up" href="/advanced/schema-evolution">
+    How to evolve SharedTree schemas safely across versions.
+  </Card>
+  <Card title="fluid-framework API reference" icon="book" href="/api/fluid-framework">
+    Full API reference for the fluid-framework package.
+  </Card>
+</CardGroup>

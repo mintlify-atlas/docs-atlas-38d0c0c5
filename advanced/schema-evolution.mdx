@@ -1,0 +1,200 @@
+---
+title: "Schema Evolution"
+description: "How to safely evolve your SharedTree schema over time without breaking existing documents or collaborating clients."
+---
+
+Schema evolution is one of the most important topics for production Fluid applications. Documents are long-lived: they persist indefinitely and you cannot force all clients to upgrade simultaneously. Because multiple clients can be connected to the same document at different code versions, your schema changes must be backward- and forward-compatible.
+
+## View schema vs. stored schema
+
+SharedTree maintains a strict distinction between two layers of schema:
+
+- **Stored schema** — the constraints persisted inside the document. Every op is validated against this schema. All collaborating clients must agree on it.
+- **View schema** — the constraints your application code declares. Different clients (or different versions of the same app) can have differing view schemas at the same time.
+
+When a container is loaded, SharedTree reconciles the stored schema with the view schema. If your view schema is a superset of the stored schema (i.e., it accepts all data the stored schema accepts), the document opens successfully. If there is an incompatibility, the view cannot be initialized.
+
+```typescript
+import { SchemaFactory, TreeViewConfiguration } from "fluid-framework";
+
+const sf = new SchemaFactory("com.example.app");
+
+class Point extends sf.object("Point", {
+  x: sf.number,
+  y: sf.number,
+}) {}
+
+// The view schema your application code declares
+const config = new TreeViewConfiguration({ schema: Point });
+
+// Pass config to tree.viewWith(config) when opening the container
+```
+
+## Safe additive changes
+
+The following changes are always safe because they widen what the schema accepts. An old client using the previous view schema can still read documents written by a new client.
+
+### Adding optional fields
+
+You can add new optional fields to an existing object type without breaking old clients. Old clients simply ignore the unknown fields (when using `allowUnknownOptionalFields` — see below).
+
+```typescript
+// Before
+class Point extends sf.object("Point", {
+  x: sf.number,
+  y: sf.number,
+}) {}
+
+// After — label is new and optional
+class Point extends sf.object("Point", {
+  x: sf.number,
+  y: sf.number,
+  label: sf.optional(sf.string),
+}) {}
+```
+
+### Adding variants to a union type
+
+You can add new node types to a union (`allowedTypes`) without breaking old clients. Old documents that don't contain the new type continue to work.
+
+```typescript
+class Circle extends sf.object("Circle", { radius: sf.number }) {}
+class Rectangle extends sf.object("Rectangle", { width: sf.number, height: sf.number }) {}
+
+// Before
+class Shape extends sf.object("Shape", {
+  content: [Circle],
+}) {}
+
+// After — Rectangle is added to the union
+class Shape extends sf.object("Shape", {
+  content: [Circle, Rectangle],
+}) {}
+```
+
+### Widening a field type
+
+Relaxing a field from a specific type to a more general one (e.g., adding `sf.number` alongside `sf.string` in a union) is safe as long as all existing data is still valid under the new schema.
+
+## Unsafe changes (require versioning)
+
+<Warning>
+The following changes are breaking. Applying them to an existing object type identifier will cause incompatibility with clients that have not yet been updated. You must use a new type identifier (effectively a new schema node) and migrate data explicitly.
+</Warning>
+
+| Change | Why it breaks |
+|---|---|
+| Removing a required field | Old documents still contain the field. New clients reject those documents as out-of-schema. |
+| Renaming a field | The stored key changes; old data no longer maps to the view schema field. |
+| Narrowing a field type | Existing documents may contain values the narrowed schema no longer accepts. |
+| Changing the identifier of a schema node | Old documents reference the old identifier; new clients don't recognize it. |
+| Changing a field from optional to required | Old documents that omit the field are now invalid. |
+
+## Strategies for breaking changes
+
+When you need to make a breaking change, you must introduce a new schema identifier and run both old and new schemas in parallel during the migration window.
+
+### Two-phase rollout
+
+<Steps>
+  <Step title="Author the new schema with a new identifier">
+    Create a new schema type (e.g., `PointV2`) alongside the old one (`PointV1`). Add support for the new type to parent schemas using a union that accepts both.
+
+    ```typescript
+    // Old schema — keep this as long as old documents exist
+    class PointV1 extends sf.object("com.example.app.PointV1", {
+      x: sf.number,
+      y: sf.number,
+    }) {}
+
+    // New schema — new identifier for the breaking change
+    class PointV2 extends sf.object("com.example.app.PointV2", {
+      x: sf.number,
+      y: sf.number,
+      z: sf.number, // new required field
+    }) {}
+
+    // Parent schema accepts both during migration
+    class Canvas extends sf.object("com.example.app.Canvas", {
+      points: sf.array([PointV1, PointV2]),
+    }) {}
+    ```
+  </Step>
+  <Step title="Deploy the new code to all clients">
+    Roll out the updated application. At this point, all active clients can read both `PointV1` and `PointV2` nodes. New nodes inserted by the updated client will use `PointV2`; existing nodes remain `PointV1`.
+  </Step>
+  <Step title="Wait for the migration window to close">
+    Once all clients are on the updated version and old documents have been opened at least once by the new code, you can consider the migration period complete.
+  </Step>
+  <Step title="Remove the legacy schema">
+    Once you are confident that no documents contain `PointV1` nodes that have not been migrated, you can remove `PointV1` from the parent union and eventually from the codebase. Any remaining old-format documents must be explicitly migrated first.
+  </Step>
+</Steps>
+
+### Keeping legacy schema in a compatibility library
+
+For schemas with a long tail of old documents, package legacy schema types and their adapters separately. They need to live forever to support old documents, but they don't need to pollute the main application code.
+
+```typescript
+// legacy/pointSchemas.ts — kept as long as old documents exist
+export class PointV1 extends sf.object("com.example.app.PointV1", {
+  x: sf.number,
+  y: sf.number,
+}) {}
+
+// main application code uses PointV2 only; PointV1 is in the legacy package
+```
+
+## Using `allowUnknownOptionalFields` for forward compatibility
+
+`allowUnknownOptionalFields` lets an older client open a document that has been upgraded to contain new optional fields, even though the older client's view schema doesn't declare those fields. The node is presented to the application using the declared view schema; the unknown fields are silently ignored at the view layer but preserved in the document.
+
+```typescript
+const sf = new SchemaFactory("com.example.app");
+
+// Older client's view schema — does not know about `label`
+class PersonView extends sf.object(
+  "Person",
+  { name: sf.string },
+  { allowUnknownOptionalFields: true },
+) {}
+
+// Newer client's stored schema — includes `label`
+class PersonStored extends sf.object("Person", {
+  name: sf.string,
+  label: sf.optional(sf.string),
+}) {}
+```
+
+<Warning>
+When `allowUnknownOptionalFields` is enabled, be careful with code that reconstructs nodes from their fields (such as spreading `{ ...node }` or building a `new PersonView({ name: node.name })`). These patterns drop the unknown fields, which can cause data loss when the reconstructed node is inserted back into the document.
+
+Use `TreeBeta.clone` to copy a node while preserving unknown optional fields.
+</Warning>
+
+This option is particularly useful for staged rollouts: you can deploy the new optional field to the stored schema (via a newer client writing it) before deploying updates to all older clients, because older clients using `allowUnknownOptionalFields` can still open the document.
+
+## Summary
+
+<AccordionGroup>
+  <Accordion title="Which changes are safe to make in-place?">
+    Adding new optional fields, adding new variants to a union type, and widening a field type are all safe. They do not change the type identifier, so old documents remain compatible.
+  </Accordion>
+  <Accordion title="When do I need a new type identifier?">
+    Any time you remove a required field, rename a field, narrow a type, or make a field required that was previously optional. These changes are incompatible with existing documents and require a versioned type identifier plus an explicit migration path.
+  </Accordion>
+  <Accordion title="How long must I keep legacy schema?">
+    Schema in case #1 (new identifier) must be kept as long as any documents containing the old identifier might be opened. Schema used only during a migration window (same identifier, relaxed constraints) can be removed once the deployment is fully rolled out.
+  </Accordion>
+</AccordionGroup>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="SharedTree" icon="tree" href="/data-structures/shared-tree">
+    Core concepts for the SharedTree DDS, including schema declaration and tree operations.
+  </Card>
+  <Card title="API support levels" icon="shield" href="/advanced/api-support-levels">
+    Understand stability tiers and how to pick the right import path for your schema APIs.
+  </Card>
+</CardGroup>

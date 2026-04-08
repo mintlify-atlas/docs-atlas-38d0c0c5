@@ -1,0 +1,400 @@
+---
+title: "fluid-framework"
+description: "API reference for the fluid-framework package — the primary entry point for Fluid Framework applications."
+---
+
+The `fluid-framework` package bundles the core Fluid Framework client libraries into a single convenient dependency. Pair it with a service client package such as `@fluidframework/azure-client` or `@fluidframework/tinylicious-client` to build collaborative applications.
+
+## Installation
+
+```bash
+npm install fluid-framework
+```
+
+## Import paths
+
+<Info>
+Choose the import path that matches the stability level you need. Most applications should use the default stable import.
+</Info>
+
+| Path | Contents |
+|---|---|
+| `fluid-framework` | Stable public APIs |
+| `fluid-framework/beta` | Beta APIs |
+| `fluid-framework/alpha` | Alpha APIs |
+| `fluid-framework/legacy` | Legacy and deprecated APIs |
+
+```typescript
+// Stable (default import path)
+import { IFluidContainer, SharedTree, SchemaFactory, TreeViewConfiguration, Tree } from "fluid-framework";
+
+// Legacy DDSes
+import { SharedMap, SharedDirectory, SharedString } from "fluid-framework/legacy";
+```
+
+---
+
+## Quick example
+
+```typescript
+import {
+  IFluidContainer,
+  ContainerSchema,
+  SharedTree,
+  SchemaFactory,
+  TreeViewConfiguration,
+  Tree,
+} from "fluid-framework";
+import { AzureClient } from "@fluidframework/azure-client";
+
+const sf = new SchemaFactory("com.example");
+
+class AppRoot extends sf.object("AppRoot", {
+  title: sf.string,
+  items: sf.array(sf.string),
+}) {}
+
+const schema: ContainerSchema = {
+  initialObjects: { appTree: SharedTree },
+};
+
+const client = new AzureClient({ /* config */ });
+const { container } = await client.createContainer(schema, "2");
+
+const appTree = container.initialObjects.appTree;
+const view = appTree.viewWith(new TreeViewConfiguration({ schema: AppRoot }));
+view.initialize(new AppRoot({ title: "Hello", items: [] }));
+
+const id = await container.attach();
+```
+
+---
+
+## Container types
+
+### `IFluidContainer`
+
+The main interface representing a Fluid container. Returned by service client methods such as `createContainer` and `getContainer`.
+
+```typescript
+interface IFluidContainer<TContainerSchema extends ContainerSchema = ContainerSchema>
+  extends IEventProvider<IFluidContainerEvents>
+```
+
+#### Properties
+
+<ResponseField name="attachState" type="AttachState">
+  The current attach state of the container: `Detached`, `Attaching`, or `Attached`.
+</ResponseField>
+
+<ResponseField name="connectionState" type="ConnectionState">
+  The current connection state. Values: `Disconnected` (0), `CatchingUp` (1), `Connected` (2), or `EstablishingConnection` (3).
+</ResponseField>
+
+<ResponseField name="isDirty" type="boolean">
+  Whether the container has local changes that have not yet been saved to the service.
+</ResponseField>
+
+<ResponseField name="disposed" type="boolean">
+  Whether the container has been disposed.
+</ResponseField>
+
+<ResponseField name="initialObjects" type="InitialObjects<TContainerSchema>">
+  Strongly-typed map of the DDSes declared in the container schema's `initialObjects` field.
+</ResponseField>
+
+#### Methods
+
+<ResponseField name="attach(props?)" type="Promise<string>">
+  Attaches a detached container to the service. Returns the container ID. Call this once after `createContainer` to make the session collaborative.
+</ResponseField>
+
+<ResponseField name="connect()" type="void">
+  Reconnects a disconnected container to the service.
+</ResponseField>
+
+<ResponseField name="disconnect()" type="void">
+  Disconnects the container from the service. Local edits continue to accumulate but are not sent.
+</ResponseField>
+
+<ResponseField name="dispose()" type="void">
+  Permanently disposes the container and releases all resources.
+</ResponseField>
+
+<ResponseField name="create<T>(objectClass)" type="Promise<T>">
+  Dynamically creates a new DDS instance. Requires the type to be listed in `ContainerSchema.dynamicObjectTypes`.
+</ResponseField>
+
+#### Events (`IFluidContainerEvents`)
+
+| Event | Payload | Description |
+|---|---|---|
+| `"connected"` | `()` | Container connected to the service. |
+| `"disconnected"` | `()` | Container lost connection. |
+| `"saved"` | `()` | All pending local changes have been saved. |
+| `"dirty"` | `()` | The container has unsaved local changes. |
+| `"disposed"` | `(error?)` | Container was disposed, optionally with an error. |
+
+---
+
+### `ContainerSchema`
+
+Defines the DDSes that a container will use.
+
+```typescript
+interface ContainerSchema {
+  readonly initialObjects: Record<string, SharedObjectKind>;
+  readonly dynamicObjectTypes?: readonly SharedObjectKind[];
+}
+```
+
+<ParamField path="initialObjects" type="Record<string, SharedObjectKind>" required>
+  Named DDSes that are created automatically when the container is first created. Access them via `container.initialObjects`.
+</ParamField>
+
+<ParamField path="dynamicObjectTypes" type="readonly SharedObjectKind[]">
+  Additional DDS types that can be created dynamically with `container.create(...)`.
+</ParamField>
+
+```typescript
+const schema: ContainerSchema = {
+  initialObjects: {
+    appTree: SharedTree,
+    chatMessages: SharedMap, // legacy
+  },
+  dynamicObjectTypes: [SharedMap],
+};
+```
+
+---
+
+### `IServiceAudience<M>`
+
+Tracks all clients currently connected to the same container session.
+
+```typescript
+interface IServiceAudience<M extends IMember>
+  extends IEventProvider<IServiceAudienceEvents<M>>
+```
+
+<ResponseField name="getMembers()" type="ReadonlyMap<string, M>">
+  Returns all currently connected members, keyed by client ID.
+</ResponseField>
+
+<ResponseField name="getMyself()" type="Myself<M> | undefined">
+  Returns the current client's own member record, or `undefined` if not connected.
+</ResponseField>
+
+Events: `"membersChanged"`, `"memberAdded"`, `"memberRemoved"`.
+
+---
+
+### `IMember`
+
+Represents a connected client in the audience.
+
+<ResponseField name="id" type="string">
+  Stable user identifier. Multiple connections from the same user share this ID.
+</ResponseField>
+
+<ResponseField name="connections" type="IConnection[]">
+  Active connections belonging to this member.
+</ResponseField>
+
+---
+
+### `Myself<M>`
+
+Extends `IMember` with `currentConnection: string` — the connection ID of the local client's active connection.
+
+---
+
+## State enums
+
+### `AttachState`
+
+```typescript
+enum AttachState {
+  Detached = "Detached",
+  Attaching = "Attaching",
+  Attached = "Attached",
+}
+```
+
+| Value | Meaning |
+|---|---|
+| `Detached` | Container is local only; not yet connected to a service. |
+| `Attaching` | `attach()` has been called and the operation is in flight. |
+| `Attached` | Container is saved on the service and collaborative. |
+
+---
+
+### `ConnectionState`
+
+```typescript
+// ConnectionState is a namespace of constants (not an enum)
+namespace ConnectionState {
+  const Disconnected = 0;        // No active connection to the service
+  const EstablishingConnection = 3; // Actively trying to establish a new connection
+  const CatchingUp = 1;          // Connected, replaying missed operations
+  const Connected = 2;           // Fully connected and up to date
+}
+```
+
+| Value | Numeric | Meaning |
+|---|---|---|
+| `Disconnected` | `0` | No active connection to the service. |
+| `EstablishingConnection` | `3` | Actively trying to establish a new connection. Note: numeric value is 3, not 1. |
+| `CatchingUp` | `1` | Connected to the service but still replaying missed operations. |
+| `Connected` | `2` | Fully connected and up to date. |
+
+---
+
+## DDS types
+
+### `SharedTree`
+
+```typescript
+const SharedTree: SharedObjectKind<ITree>
+```
+
+The primary DDS for Fluid Framework applications. Stores a strongly-typed, collaboratively edited tree of objects, arrays, maps, and primitives. Use `SharedTree` in your `ContainerSchema` and then call `viewWith()` to get a typed `TreeView`.
+
+See [Shared Tree API reference](/api/shared-tree) for full documentation.
+
+---
+
+### Legacy DDSes
+
+<Warning>
+The following DDSes are available under `fluid-framework/legacy`. They are maintained for backwards compatibility but new applications should use `SharedTree` instead.
+</Warning>
+
+#### `SharedMap` (legacy)
+
+A key-value store. Import from `fluid-framework/legacy`.
+
+```typescript
+import { SharedMap } from "fluid-framework/legacy";
+```
+
+#### `SharedDirectory` (legacy)
+
+A hierarchical key-value store that supports nested directories. Import from `fluid-framework/legacy`.
+
+```typescript
+import { SharedDirectory } from "fluid-framework/legacy";
+```
+
+#### `SharedString` (legacy)
+
+A collaborative string for real-time text editing. Import from `fluid-framework/legacy`.
+
+```typescript
+import { SharedString } from "fluid-framework/legacy";
+```
+
+---
+
+## Tree types
+
+The following types from `@fluidframework/tree` are re-exported from `fluid-framework` for convenience.
+
+### `SchemaFactory`
+
+Builds node schema for use with `SharedTree`. Instantiate with a scope string that namespaces all schema names.
+
+```typescript
+const sf = new SchemaFactory("com.example");
+```
+
+See [Shared Tree API reference](/api/shared-tree) for full method documentation.
+
+---
+
+### `TreeViewConfiguration`
+
+Configures a typed view of a `SharedTree`.
+
+```typescript
+const config = new TreeViewConfiguration({ schema: AppRoot });
+const view = sharedTree.viewWith(config);
+```
+
+<ParamField path="schema" type="ImplicitFieldSchema" required>
+  The root schema class or field schema that defines the shape of the tree.
+</ParamField>
+
+<ParamField path="enableSchemaValidation" type="boolean" default="false">
+  When `true`, validates node data against the schema on every read. Useful during development.
+</ParamField>
+
+<ParamField path="preventAmbiguity" type="boolean" default="false">
+  When `true`, throws if the schema is ambiguous (multiple possible types for a given field without a discriminant).
+</ParamField>
+
+---
+
+### `TreeView<TSchema>`
+
+A typed view of a `SharedTree`, returned by `sharedTree.viewWith(config)`.
+
+<ResponseField name="root" type="TreeFieldFromImplicitField<TSchema>">
+  The root node of the tree. Readable and writable; assigning a new value replaces the root.
+</ResponseField>
+
+<ResponseField name="events" type="Listenable<TreeViewEvents>">
+  Event emitter with `rootChanged`, `commitApplied`, and `schemaChanged` events.
+</ResponseField>
+
+<ResponseField name="compatibility" type="SchemaCompatibilityStatus">
+  Describes whether the stored schema is compatible with the view schema (`canView`, `canUpgrade`, `isEquivalent`, `canInitialize`).
+</ResponseField>
+
+<ResponseField name="schema" type="TSchema">
+  The schema this view was configured with.
+</ResponseField>
+
+<ResponseField name="initialize(content)" type="void">
+  Sets the initial content of the tree. Call this once on a newly created, empty tree.
+</ResponseField>
+
+<ResponseField name="upgradeSchema()" type="void">
+  Upgrades the stored schema to match the view schema when `compatibility.canUpgrade` is `true`.
+</ResponseField>
+
+---
+
+### `Tree`
+
+A namespace of static utility methods for working with tree nodes.
+
+```typescript
+Tree.is(node, schema)        // type-narrow a node
+Tree.schema(node)            // get schema class
+Tree.parent(node)            // get parent node
+Tree.key(node)               // get field key in parent
+Tree.on(node, event, fn)     // subscribe to node events
+Tree.runTransaction(...)     // run an atomic transaction
+Tree.shortId(node)           // get short numeric identifier
+Tree.status(node)            // get node's TreeStatus
+Tree.contains(node, other)   // check containment
+```
+
+See [Shared Tree API reference](/api/shared-tree) for full signatures.
+
+---
+
+### `TreeNode`
+
+Abstract base class for all object, array, and map nodes created by `SchemaFactory`. User-defined schema classes extend this indirectly through `SchemaFactory` methods.
+
+---
+
+## Related pages
+
+- [Shared Tree API reference](/api/shared-tree) — full `SchemaFactory`, `Tree`, node type docs
+- [Presence API reference](/api/presence) — `@fluidframework/presence` package
+- [Quickstart](/quickstart) — build your first collaborative app
+- [Containers guide](/guides/containers) — managing container lifecycle
+- [Shared Tree data structure](/data-structures/shared-tree) — conceptual overview

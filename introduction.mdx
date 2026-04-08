@@ -1,0 +1,99 @@
+---
+title: "Introduction"
+description: "Fluid Framework is an open-source library for building distributed, real-time collaborative web applications with JavaScript and TypeScript."
+---
+
+Fluid Framework is a library from Microsoft for building collaborative web applications. It gives you **distributed data structures (DDSes)** — shared objects that automatically synchronize state across every connected client in real time. When one user makes a change, every other participant sees it immediately, with conflicts resolved automatically and consistently.
+
+The project is fully open source. You can explore the code, file issues, and contribute at [github.com/microsoft/FluidFramework](https://github.com/microsoft/FluidFramework).
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Build a working collaborative app in minutes.
+  </Card>
+  <Card title="Core concepts" icon="book-open" href="/concepts">
+    Understand containers, DDSes, merge resolution, and more.
+  </Card>
+  <Card title="SharedTree" icon="tree" href="/data-structures/shared-tree">
+    The recommended DDS for all new Fluid applications.
+  </Card>
+  <Card title="API reference" icon="code" href="/api/fluid-framework">
+    Browse the full public API surface of the `fluid-framework` package.
+  </Card>
+</CardGroup>
+
+## What Fluid Framework does
+
+Every collaborative application faces the same hard problems: how do you keep shared state consistent across multiple clients that may be offline, on slow networks, or making changes at exactly the same time? Fluid Framework solves these problems for you.
+
+When a client writes to a distributed data structure, the change is applied **optimistically** — the local view updates immediately without waiting for the server. The Fluid service then **sequences** every operation from every client into a single, globally consistent order. All clients apply that sequence in order, so they converge on the same state. This is conflict-free by design: there is no lock, no merge dialog, and no last-write-wins data loss.
+
+## Key capabilities
+
+### Distributed data structures
+
+DDSes are the core abstraction. They look and feel like ordinary JavaScript objects, but writes to them are automatically broadcast to all connected peers and persisted by the Fluid service.
+
+The recommended DDS for new applications is **SharedTree**, a strongly typed, hierarchical data structure capable of representing any JSON-like data model. `fluid-framework` also includes `SharedMap` (for key/value data) and `SharedString` (for collaborative text), though these are considered legacy as of version 2.0.
+
+### Automatic merge resolution
+
+Fluid's ordering service assigns a sequence number to every operation. Clients rebase their pending local operations over incoming remote operations using deterministic rules, so all clients converge to the same state without application code ever having to reason about conflicts.
+
+### Real-time synchronization
+
+State flows to connected peers within milliseconds. Fluid's delta protocol sends only the minimal change rather than the full document, keeping bandwidth low even for large data sets.
+
+### Schema-based data modeling
+
+SharedTree lets you define a **typed schema** using `SchemaFactory`. Your schema is enforced at runtime, gives you full TypeScript type inference, and provides a structured path for evolving your data model over time without breaking existing documents.
+
+## Package structure
+
+The `fluid-framework` package is the main entry point for application developers. It re-exports everything you need from the underlying client packages, so you only need a single dependency for most apps.
+
+| Package | Purpose |
+|---|---|
+| `fluid-framework` | Main bundle: SharedTree, container types, schema APIs |
+| `@fluidframework/tinylicious-client` | Local development service client |
+| `@fluidframework/azure-client` | Production service client for Azure Fluid Relay |
+| `@fluidframework/tree` | SharedTree DDS (re-exported by `fluid-framework`) |
+| `@fluidframework/presence` | Ephemeral presence and session-state APIs |
+
+<Note>
+  The `fluid-framework` package separates its API surface by stability tier. Import from `fluid-framework` for stable public APIs, `fluid-framework/beta` for beta APIs, and `fluid-framework/alpha` for alpha APIs. Use a `~` version range (rather than `^`) when depending on beta or alpha APIs.
+</Note>
+
+## What Fluid Framework is not
+
+Fluid Framework is a **client-side data synchronization library**. It is not:
+
+- **A UI framework.** Fluid does not render anything. You bring your own view layer (React, Vue, vanilla DOM, etc.) and re-render when Fluid notifies you of changes.
+- **A backend service.** Fluid requires an external ordering service (Tinylicious locally, Azure Fluid Relay in production) to sequence operations. Fluid does not host or run that service itself.
+- **A database.** Fluid containers are optimized for live, session-oriented collaboration. For long-term storage and querying, export your data to a durable store.
+- **An authentication system.** User identity and access control are the responsibility of the service client and your application.
+
+<Tip>
+  For production deployments, pair `fluid-framework` with `@fluidframework/azure-client` and Azure Fluid Relay. For local development and testing, use `@fluidframework/tinylicious-client` with `npx tinylicious`.
+</Tip>
+
+## Supported environments
+
+Fluid Framework targets modern browsers (ES2022) and Node.js 20.10.0 or later. TypeScript 5.4 with `strictNullChecks` is required for full type safety. Module resolution should use `Node16`, `NodeNext`, or `Bundler` — `Node10` resolution is not supported.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install packages, start Tinylicious, and see collaboration in action.
+  </Card>
+  <Card title="Core concepts" icon="book-open" href="/concepts">
+    Deep dive into containers, DDSes, service clients, and merge semantics.
+  </Card>
+  <Card title="SharedTree" icon="tree" href="/data-structures/shared-tree">
+    Learn the schema API and the full editing surface of SharedTree.
+  </Card>
+  <Card title="Service clients" icon="server" href="/guides/service-clients">
+    Configure AzureClient for production and TinyliciousClient for local dev.
+  </Card>
+</CardGroup>

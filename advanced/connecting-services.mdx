@@ -1,0 +1,206 @@
+---
+title: "Connecting to services"
+description: "How to connect Fluid Framework to Azure Fluid Relay for production deployments, manage tokens securely, and handle connection lifecycle."
+---
+
+Fluid Framework requires a backing service to order and store document operations. For production applications, [Azure Fluid Relay](https://azure.microsoft.com/en-us/products/fluid-relay) is the supported service. For local development, use [Tinylicious](/advanced/local-development).
+
+## Azure Fluid Relay
+
+Azure Fluid Relay provides:
+
+- **Ordering service** — sequences ops from all connected clients so every client sees the same history.
+- **Document storage** — persists summaries (snapshots) and the op log so documents survive client disconnects and service restarts.
+- **Tenant management** — isolates documents per tenant, with token-based authentication.
+
+### Setting up Azure Fluid Relay
+
+<Steps>
+  <Step title="Create an Azure Fluid Relay resource">
+    In the [Azure portal](https://portal.azure.com), create a new **Fluid Relay** resource. Note your **tenant ID** and **service endpoint URL** from the resource's overview page.
+  </Step>
+  <Step title="Install the client package">
+    ```bash
+    npm install @fluidframework/azure-client fluid-framework
+    ```
+  </Step>
+  <Step title="Implement a token provider">
+    Create an Azure Function (or other backend endpoint) that signs tokens using your tenant's secret key. Pass the URL to `AzureFunctionTokenProvider` in your client configuration.
+
+    See [implementing a token provider](#implementing-a-token-provider) below.
+  </Step>
+  <Step title="Instantiate AzureClient">
+    ```typescript
+    import { AzureClient, AzureRemoteConnectionConfig } from "@fluidframework/azure-client";
+    import { AzureFunctionTokenProvider } from "@fluidframework/azure-client";
+
+    const connection: AzureRemoteConnectionConfig = {
+      type: "remote",
+      tenantId: "YOUR-TENANT-ID",
+      endpoint: "https://YOUR-SERVICE-ENDPOINT.fluidrelay.azure.com",
+      tokenProvider: new AzureFunctionTokenProvider(
+        "https://YOUR-AZURE-FUNCTION.azurewebsites.net/api/GetAzureToken",
+        { id: "user-123", name: "Alice" },
+      ),
+    };
+
+    const client = new AzureClient({ connection });
+    ```
+  </Step>
+  <Step title="Create or get a container">
+    ```typescript
+    import { SchemaFactory, SharedTree } from "fluid-framework";
+
+    const sf = new SchemaFactory("com.example.app");
+    const containerSchema = {
+      initialObjects: { tree: SharedTree },
+    };
+
+    // Create a new container
+    const { container } = await client.createContainer(containerSchema, "2");
+    const id = await container.attach(); // returns the document ID
+
+    // Or load an existing container
+    const { container } = await client.getContainer(id, containerSchema, "2");
+    ```
+  </Step>
+</Steps>
+
+### Implementing a token provider
+
+The `ITokenProvider` interface has a single method: `fetchOrdererToken` and `fetchStorageToken`. In practice you implement this by deploying an Azure Function that holds your tenant's secret key server-side, and calling it from the client.
+
+<Warning>
+Never use `InsecureTokenProvider` in a production application. It requires passing the tenant secret directly to the client-side code, which exposes it to all users. Use `InsecureTokenProvider` only for local development against `@fluidframework/azure-local-service`.
+</Warning>
+
+```typescript
+// Production: backend Azure Function mints the token
+import { AzureFunctionTokenProvider } from "@fluidframework/azure-client";
+
+const tokenProvider = new AzureFunctionTokenProvider(
+  "https://your-function.azurewebsites.net/api/GetAzureToken",
+  { id: currentUser.id, name: currentUser.displayName },
+);
+
+// Development only — never in production
+import { InsecureTokenProvider } from "@fluidframework/test-runtime-utils/internal";
+
+const tokenProvider = new InsecureTokenProvider("YOUR-TENANT-KEY", {
+  id: "dev-user",
+  name: "Developer",
+});
+```
+
+The Azure Function receives the `tenantId`, `documentId`, and user info as query parameters, looks up the tenant secret from a secure store (such as Azure Key Vault), and returns a signed JWT. See the [Azure Fluid Relay documentation](https://learn.microsoft.com/azure/azure-fluid-relay/how-tos/connect-fluid-azure-service) for a reference implementation.
+
+### Container operations
+
+`AzureClient` exposes the following container lifecycle methods:
+
+```typescript
+// Create a new document
+const { container, services } = await client.createContainer(schema, "2");
+const documentId = await container.attach();
+
+// Open an existing document
+const { container, services } = await client.getContainer(documentId, schema, "2");
+
+// Copy a document (creates a new document initialized from an existing one)
+const { container: copy } = await client.copyContainer(documentId, schema, "2");
+const copyId = await copy.attach();
+```
+
+### Audience management
+
+`AzureClient` exposes audience information through the `services` object returned alongside the container. You can watch for members joining and leaving the session:
+
+```typescript
+const { container, services } = await client.getContainer(id, schema, "2");
+const audience = services.audience;
+
+// Get the current members
+const members = audience.getMembers();
+
+// Watch for changes
+audience.on("membersChanged", () => {
+  const current = audience.getMembers();
+  console.log("Current members:", [...current.values()].map((m) => m.name));
+});
+
+// Get the local client's own member info
+const myself = audience.getMyself();
+```
+
+## Connection lifecycle
+
+Fluid containers expose connection state through events and the `ConnectionState` enum.
+
+```typescript
+import { ConnectionState } from "fluid-framework";
+
+// ConnectionState values:
+// - ConnectionState.Disconnected        — no connection to the service
+// - ConnectionState.EstablishingConnection — attempting to connect
+// - ConnectionState.CatchingUp          — connected, replaying missed ops
+// - ConnectionState.Connected           — fully connected and up to date
+```
+
+### Listening for connection changes
+
+```typescript
+container.on("connected", () => {
+  console.log("Container is connected");
+  // Safe to make edits — changes are sent immediately
+});
+
+container.on("disconnected", () => {
+  console.log("Container is disconnected");
+  // Edits made while disconnected are queued locally
+});
+```
+
+### Handling offline gracefully
+
+Fluid is designed for offline-first use. When a client is disconnected, local changes are queued in memory and automatically synchronized when the connection is restored. You do not need to buffer changes yourself.
+
+Use `container.isDirty` to check whether there are unacknowledged local changes:
+
+```typescript
+if (container.isDirty) {
+  // There are local changes not yet confirmed by the service
+  // Warn the user before closing the tab
+  window.addEventListener("beforeunload", (e) => {
+    if (container.isDirty) {
+      e.preventDefault();
+    }
+  });
+}
+```
+
+A container is "dirty" when it has been modified locally and the changes have not yet been acknowledged by the ordering service. Once acknowledged, `isDirty` returns `false`.
+
+## ODSP client (beta)
+
+For SharePoint and OneDrive integration, the `@fluidframework/odsp-client` package (currently beta) allows Fluid documents to be stored in Microsoft 365. Import via the `/beta` subpath:
+
+```typescript
+import { OdspClient } from "@fluidframework/odsp-client/beta";
+```
+
+The ODSP client follows the same `createContainer` / `getContainer` API as `AzureClient`. Refer to the [ODSP client documentation](https://fluidframework.com/docs/apis/odsp-client) for authentication details specific to Microsoft 365.
+
+## Local development
+
+For local development without Azure credentials, use Tinylicious. See the [local development guide](/advanced/local-development).
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Local development" icon="laptop" href="/advanced/local-development">
+    Run Tinylicious locally for zero-config development and testing.
+  </Card>
+  <Card title="AzureClient API reference" icon="book" href="/api/azure-client">
+    Full API reference for AzureClient and related types.
+  </Card>
+</CardGroup>

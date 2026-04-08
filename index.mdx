@@ -1,97 +1,108 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Fluid Framework"
+description: "Build distributed, real-time collaborative web applications with TypeScript and JavaScript."
 ---
 
-## Setting up
+Fluid Framework is an open-source library from Microsoft for building collaborative web applications. It provides conflict-free distributed data structures (DDSes) that automatically synchronize state across all connected clients in real time — letting you focus on your application logic rather than the complexities of distributed systems.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get a collaborative app running in minutes with SharedTree and a local dev server.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Core Concepts" icon="book-open" href="/concepts">
+    Learn about containers, DDSes, and how Fluid keeps data in sync.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="SharedTree" icon="tree" href="/data-structures/shared-tree">
+    The recommended data structure for all new Fluid applications.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/fluid-framework">
+    Explore the full public API surface of the fluid-framework package.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What you can build
 
-Everything you need to create world-class documentation.
+Fluid Framework is purpose-built for collaborative experiences — anything from co-editing documents to shared game state to multiplayer design tools.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={3}>
+  <Card title="Collaborative editing" icon="pen-to-square">
+    Rich text, structured data, and form fields that multiple users can edit simultaneously.
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Live presence" icon="users">
+    Show cursors, selections, and user activity in real time with the Presence API.
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Multi-player apps" icon="gamepad">
+    Shared state across browser tabs, devices, and users with automatic merge resolution.
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+</CardGroup>
 
-## Need inspiration?
+## Get started in 3 steps
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Steps>
+  <Step title="Install the packages">
+    Add `fluid-framework` and a service client to your project.
+
+    <CodeGroup>
+    ```bash npm
+    npm install fluid-framework @fluidframework/tinylicious-client
+    ```
+    ```bash yarn
+    yarn add fluid-framework @fluidframework/tinylicious-client
+    ```
+    ```bash pnpm
+    pnpm add fluid-framework @fluidframework/tinylicious-client
+    ```
+    </CodeGroup>
+  </Step>
+  <Step title="Define your schema">
+    Describe your collaborative data using `SchemaFactory` and `SharedTree`.
+
+    ```typescript
+    import { SchemaFactory, SharedTree } from "fluid-framework";
+
+    const sf = new SchemaFactory("my-app");
+
+    class AppState extends sf.object("AppState", {
+      title: sf.string,
+      count: sf.number,
+    }) {}
+    ```
+  </Step>
+  <Step title="Connect and collaborate">
+    Create or join a container and start reading and writing shared state.
+
+    ```typescript
+    import { TinyliciousClient } from "@fluidframework/tinylicious-client";
+
+    const client = new TinyliciousClient();
+    const { container } = await client.createContainer({ initialObjects: { appTree: SharedTree } });
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  For production deployments, swap `TinyliciousClient` for `AzureClient` pointing at [Azure Fluid Relay](https://azure.microsoft.com/products/fluid-relay). See the [service clients guide](/guides/service-clients) for details.
+</Tip>
+
+## Explore the documentation
+
+<CardGroup cols={2}>
+  <Card title="Containers" icon="box" href="/guides/containers">
+    Learn how Fluid containers hold and organize your collaborative data.
+  </Card>
+  <Card title="Data Objects" icon="layer-group" href="/guides/data-objects">
+    Build reusable collaborative components with DataObject and DataObjectFactory.
+  </Card>
+  <Card title="Data Structures" icon="database" href="/data-structures/overview">
+    SharedTree, SharedMap, SharedString, and more — pick the right DDS for your use case.
+  </Card>
+  <Card title="Presence" icon="signal" href="/guides/presence">
+    Share ephemeral session state like cursor positions without persisting to the document.
+  </Card>
+  <Card title="Schema Evolution" icon="arrows-rotate" href="/advanced/schema-evolution">
+    Safely evolve your data schema as your application grows.
+  </Card>
+  <Card title="Local Development" icon="laptop-code" href="/advanced/local-development">
+    Run Tinylicious locally and iterate quickly without a cloud service.
+  </Card>
+</CardGroup>
